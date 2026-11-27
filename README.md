@@ -7,6 +7,7 @@
 [![Docs](https://img.shields.io/badge/docs-GitHub_Pages-blue)](https://gbenm.github.io/fire/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![gbenm/fire MCP server](https://glama.ai/mcp/servers/gbenm/fire/badges/score.svg)](https://glama.ai/mcp/servers/gbenm/fire)
+[![Fire MCP on mcprush](https://mcprush.com/badge/fire-mcp/score.svg)](https://mcprush.com/to/fire-mcp?ref=badge)
 
 **A config-first task runner for your projects, and for the AI agents working in them.**
 
