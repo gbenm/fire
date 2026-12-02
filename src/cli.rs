@@ -153,7 +153,7 @@ fn run_init(args: &[String]) {
             .is_some_and(|value| !value.is_empty())
         && args.namespace_description.is_none()
     {
-        args.namespace_description = Some(prompt_non_empty_line("Namespace description:"));
+        args.namespace_description = Some(prompt_line("Namespace description (optional):"));
     }
 
     if interactive && args.group.is_none() {
@@ -394,16 +394,6 @@ fn prompt_base_file_name() -> String {
         }
 
         println!("Invalid base name. Use letters, numbers, '-' or '_' only.");
-    }
-}
-
-fn prompt_non_empty_line(label: &str) -> String {
-    loop {
-        let value = prompt_line(label);
-        if !value.is_empty() {
-            return value;
-        }
-        println!("This field is required.");
     }
 }
 

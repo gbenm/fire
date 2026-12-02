@@ -6,6 +6,9 @@ reconstructed from the git history.
 
 ## [Unreleased]
 
+### Fixed
+- `fire cli init` no longer insists on a namespace description: press Enter to leave it out.
+
 ## [3.3.1] - 2026-12-01
 
 ### Fixed

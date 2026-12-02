@@ -143,6 +143,26 @@ fn interactive_values_are_preserved_without_trimming() {
 }
 
 #[test]
+fn interactive_namespace_description_can_be_left_empty() {
+    let project = empty_project("init-tty-no-description");
+    let (mut child, mut terminal, output) = spawn_in_pty(project.fire(&["cli", "init"]));
+    wait_for_output(&output, "Base file name");
+    terminal.write_all(b"\n").unwrap();
+    wait_for_output(&output, "Namespace prefix");
+    terminal.write_all(b"team\n").unwrap();
+    wait_for_output(&output, "Namespace description (optional)");
+    terminal.write_all(b"\n").unwrap();
+    wait_for_output(&output, "Command group");
+    terminal.write_all(b"\n").unwrap();
+
+    assert_eq!(wait_for_exit(&mut child), 0, "{}", output.lock().unwrap());
+    let yaml = fs::read_to_string(project.dir.join("fire.yaml")).unwrap();
+    let parsed: serde_json::Value = yaml_serde::from_str(&yaml).unwrap();
+    assert_eq!(parsed["namespace"]["prefix"], "team");
+    assert!(parsed["namespace"].get("description").is_none(), "{yaml}");
+}
+
+#[test]
 fn yes_uses_defaults_without_reading_stdin() {
     let project = empty_project("init-yes");
     let output = project
