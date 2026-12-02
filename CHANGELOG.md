@@ -6,6 +6,15 @@ reconstructed from the git history.
 
 ## [Unreleased]
 
+### Fixed
+- `.env` files are parsed with dotenvy, following the standard dotenv format: single-quoted
+  values stay literal, double-quoted values support escapes and can span lines, inline `# comments`
+  are dropped, and values can reference other variables as `$VAR` or `${VAR}` (`DOMAIN=$HOST/app`).
+  `${VAR:-default}` and `${VAR:?message}` are no longer expanded inside `.env` files (they are not
+  dotenv syntax); they keep working in `environment`. A `.env` value can no longer reference a
+  variable from another `.env` file (for example the including directory's), only the shell and
+  earlier lines of the same file.
+
 ## [3.3.0] - 2026-11-26
 
 ### Added

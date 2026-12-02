@@ -115,7 +115,9 @@ commands:
     exec: ./deploy.sh
 ```
 
-`environment` is an inline key/value map. A command-level map replaces the file-level map. Values in `.env` files and `environment` support `${VAR}`, `${VAR:-default}`, and `${VAR:?message}`. The invoking shell has highest precedence, followed by inline `environment`, then `env_file` values. The resolved environment is available to hooks, checks, runners, shell compute, runtime eval, and command execution.
+`environment` is an inline key/value map. A command-level map replaces the file-level map.
+
+`.env` files use the standard dotenv format, parsed by [dotenvy](https://crates.io/crates/dotenvy): `export` prefixes, `#` comments (inline ones too), single-quoted values taken literally, double-quoted values with escapes (`\n`, `\"`, `\$`) that can span lines, and `$VAR` / `${VAR}` references to the shell or to variables defined earlier in the same file (`DOMAIN=$HOST/app`). Defaults like `${VAR:-default}` are not part of the dotenv format: use them in `environment`, whose values support `${VAR}`, `${VAR:-default}`, and `${VAR:?message}`. The invoking shell has highest precedence, followed by inline `environment`, then `env_file` values. The resolved environment is available to hooks, checks, runners, shell compute, runtime eval, and command execution.
 
 ### Reusing arg settings
 Use `x-arg-config` at the file root to share `placeholder` and `on_unused_args`, then merge with `<<`:

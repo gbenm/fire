@@ -16,13 +16,13 @@ pub(crate) fn declared(
         EnvFileSetting::Null => {}
         EnvFileSetting::Unset => {
             if let Some(base) = include_base_dir {
-                load_file(&base.join(".env"), &shell, &mut values, true)?;
+                load_file(&base.join(".env"), &mut values, true)?;
             }
-            load_file(&config_dir.join(".env"), &shell, &mut values, true)?;
+            load_file(&config_dir.join(".env"), &mut values, true)?;
         }
         EnvFileSetting::Paths(paths) => {
             for path in paths {
-                load_file(&config_dir.join(path), &shell, &mut values, false)?;
+                load_file(&config_dir.join(path), &mut values, false)?;
             }
         }
     }
@@ -36,7 +36,6 @@ pub(crate) fn declared(
 
 fn load_file(
     path: &Path,
-    shell: &BTreeMap<String, String>,
     values: &mut BTreeMap<String, String>,
     optional: bool,
 ) -> Result<(), String> {
@@ -49,27 +48,12 @@ fn load_file(
         }
         Err(err) => return Err(format!("Could not read env_file {}: {err}", path.display())),
     };
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let line = line.strip_prefix("export ").unwrap_or(line).trim();
-        let Some((key, raw)) = line.split_once('=') else {
-            continue;
-        };
-        let key = key.trim();
-        if key.is_empty() {
-            continue;
-        }
-        let raw = raw.trim();
-        let raw = raw
-            .strip_prefix('"')
-            .and_then(|v| v.strip_suffix('"'))
-            .or_else(|| raw.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
-            .unwrap_or(raw);
-        let expanded = interpolate(raw, shell, values)?;
-        values.insert(key.to_string(), expanded);
+    // Parsed by dotenvy (the dotenv format): references see the shell, then earlier lines of
+    // the same file.
+    for item in dotenvy::from_read_iter(text.as_bytes()) {
+        let (key, value) =
+            item.map_err(|err| format!("Could not parse env_file {}: {err}", path.display()))?;
+        values.insert(key, value);
     }
     Ok(())
 }

@@ -37,6 +37,7 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "io-std"]
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 toml_edit = "0.25.20"
 jsonschema = { version = "0.63.0", default-features = false }
+dotenvy = "0.15.7"
 
 [build-dependencies]
 serde_json = "1.0.154"
