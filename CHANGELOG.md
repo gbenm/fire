@@ -6,6 +6,8 @@ reconstructed from the git history.
 
 ## [Unreleased]
 
+## [3.3.2] - 2026-12-02
+
 ### Fixed
 - `fire cli init` no longer insists on a namespace description: press Enter to leave it out.
 
@@ -321,7 +323,8 @@ Version bump only.
 - First release: commands from YAML, namespaces and groups, global install, `include`, `init`,
   `runner` / `fallback_runner` / `check`, `before`, placeholders and macros, completion.
 
-[Unreleased]: https://github.com/gbenm/fire/compare/v3.3.1...HEAD
+[Unreleased]: https://github.com/gbenm/fire/compare/v3.3.2...HEAD
+[3.3.2]: https://github.com/gbenm/fire/compare/v3.3.1...v3.3.2
 [3.3.1]: https://github.com/gbenm/fire/compare/v3.3.0...v3.3.1
 [3.3.0]: https://github.com/gbenm/fire/compare/v3.2.0...v3.3.0
 [3.2.0]: https://github.com/gbenm/fire/compare/v3.1.0...v3.2.0
