@@ -6,6 +6,8 @@ reconstructed from the git history.
 
 ## [Unreleased]
 
+## [3.3.1] - 2026-12-01
+
 ### Fixed
 - `.env` files are parsed with dotenvy, following the standard dotenv format: single-quoted
   values stay literal, double-quoted values support escapes and can span lines, inline `# comments`
@@ -316,7 +318,8 @@ Version bump only.
 - First release: commands from YAML, namespaces and groups, global install, `include`, `init`,
   `runner` / `fallback_runner` / `check`, `before`, placeholders and macros, completion.
 
-[Unreleased]: https://github.com/gbenm/fire/compare/v3.3.0...HEAD
+[Unreleased]: https://github.com/gbenm/fire/compare/v3.3.1...HEAD
+[3.3.1]: https://github.com/gbenm/fire/compare/v3.3.0...v3.3.1
 [3.3.0]: https://github.com/gbenm/fire/compare/v3.2.0...v3.3.0
 [3.2.0]: https://github.com/gbenm/fire/compare/v3.1.0...v3.2.0
 [3.1.0]: https://github.com/gbenm/fire/compare/v3.0.1...v3.1.0
