@@ -134,7 +134,9 @@ fire cli completion install
 Details: see [docs/completion.md](./docs/completion.md).
 
 ## Schema & editor support
-Associate your YAML with https://raw.githubusercontent.com/gbenm/fire/main/schemas/fire.schema.json for validation (`fire cli init` does it):
+The schema is in [SchemaStore](https://www.schemastore.org/), so editors that use it (VS Code with the YAML extension, JetBrains IDEs, Neovim with `yaml-language-server`) validate and complete `fire.yml`, `fire.yaml`, `*.fire.yml` and `*.fire.yaml` with no setup.
+
+For other file names, or editors without SchemaStore, associate your YAML with https://raw.githubusercontent.com/gbenm/fire/main/schemas/fire.schema.json (`fire cli init` does it):
 - Add `$schema` to the first line: `# yaml-language-server: $schema=https://raw.githubusercontent.com/gbenm/fire/main/schemas/fire.schema.json`, followed by `---` to start the document (linters such as yamllint's `document-start` rule expect it)
 - Or map file names in `.vscode/settings.json` (`yaml.schemas`).
 

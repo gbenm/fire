@@ -6,6 +6,10 @@ reconstructed from the git history.
 
 ## [Unreleased]
 
+### Added
+- The config schema is listed in SchemaStore: editors that use it validate and complete
+  `fire.yml`, `fire.yaml`, `*.fire.yml` and `*.fire.yaml` without the `$schema` comment.
+
 ## [3.3.2] - 2026-12-02
 
 ### Fixed
