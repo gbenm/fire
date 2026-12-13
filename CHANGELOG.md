@@ -6,6 +6,8 @@ reconstructed from the git history.
 
 ## [Unreleased]
 
+## [3.6.0] - 2026-12-13
+
 ### Added
 
 - `fail` command key, `fire cli wait --fail REGEX` and the MCP `fail_for` parameter: output that
@@ -388,7 +390,8 @@ Version bump only.
 - First release: commands from YAML, namespaces and groups, global install, `include`, `init`,
   `runner` / `fallback_runner` / `check`, `before`, placeholders and macros, completion.
 
-[Unreleased]: https://github.com/gbenm/fire/compare/v3.5.1...HEAD
+[Unreleased]: https://github.com/gbenm/fire/compare/v3.6.0...HEAD
+[3.6.0]: https://github.com/gbenm/fire/compare/v3.5.1...v3.6.0
 [3.5.1]: https://github.com/gbenm/fire/compare/v3.5.0...v3.5.1
 [3.5.0]: https://github.com/gbenm/fire/compare/v3.4.0...v3.5.0
 [3.4.0]: https://github.com/gbenm/fire/compare/v3.3.2...v3.4.0
