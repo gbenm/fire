@@ -834,6 +834,19 @@ commands:
     assert_eq!(read["output"], "");
     assert_eq!(read["next_offset"], offset);
 
+    // Restart in one call: same id, waits for `ready` again, a fresh run.
+    let restarted = mcp.call("restart_session", json!({ "id": id, "note": "restarted" }));
+    let restarted = &restarted["structuredContent"];
+    assert_eq!(restarted["ok"], true, "{restarted}");
+    assert_eq!(restarted["session_id"], id.as_str());
+    assert_eq!(restarted["waited"], "matched", "{restarted}");
+    assert!(!restarted["output"]
+        .as_str()
+        .unwrap()
+        .contains("got:select 1"));
+    let missing = mcp.call("restart_session", json!({ "id": "nope-1234" }));
+    assert_eq!(missing["structuredContent"]["ok"], false);
+
     mcp.call("stop_session", json!({ "id": id }));
     project.session = None;
 

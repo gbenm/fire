@@ -151,3 +151,49 @@ fn check_rejects_an_invalid_ready_pattern() {
     assert!(all.contains("invalid `ready` pattern"), "{all}");
     assert!(!all.contains("Unknown configuration key `ready`"), "{all}");
 }
+
+#[test]
+fn restart_reuses_the_id_and_waits_for_ready_again() {
+    let mut project = Project::new("session-restart", CONFIG);
+    let (code, stdout, stderr) = run(&project, &["--bg", "-m", "first", "srv"]);
+    assert_eq!(code, 0, "{stderr}");
+    let id = stdout.trim().to_string();
+    project.session = Some(id.clone());
+    project.cli(&["send", "--wait-for", "db=#", &id, "before"]);
+
+    // Running: stopped, started again under the same id, and returns once ready.
+    let started = Instant::now();
+    let (code, out, err) = project.cli(&["restart", "-m", "second", &id]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.trim(), id);
+    assert!(err.contains("is ready"), "{err}");
+    assert!(started.elapsed() >= Duration::from_millis(900), "{err}");
+    let (_, logs, _) = project.cli(&["logs", &id]);
+    assert!(!logs.contains("got:before"), "a new run: {logs}");
+
+    // ps --json: the same fields as MCP list_sessions, note replaced.
+    let (code, json, _) = project.cli(&["ps", "--json"]);
+    assert_eq!(code, 0);
+    let sessions: serde_json::Value = serde_json::from_str(&json).expect("ps --json is JSON");
+    let session = sessions
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|session| session["id"] == id.as_str())
+        .unwrap_or_else(|| panic!("{json}"));
+    assert_eq!(session["status"], "running");
+    assert_eq!(session["note"], "second");
+    assert_eq!(session["command"], serde_json::json!(["srv"]));
+
+    // Stopped: started again, keeping its note.
+    project.cli(&["kill", &id]);
+    let (code, out, err) = project.cli(&["restart", &id]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.trim(), id);
+    let (_, json, _) = project.cli(&["ps", "--json"]);
+    assert!(json.contains("\"second\""), "{json}");
+
+    let (code, _, err) = project.cli(&["restart", "nope-1234"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("No session"), "{err}");
+}

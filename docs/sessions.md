@@ -247,7 +247,7 @@ fire <command>     # or: fire --bg <command>
 
 ## Agents
 The [MCP server](./mcp.md) exposes all of this: `list_sessions`, `read_session_output`,
-`start_session`, `send_input`, `stop_session`, `signal_session` and `forget_session`, with the same
+`start_session`, `restart_session`, `send_input`, `stop_session`, `signal_session` and `forget_session`, with the same
 waits (`wait_for`, `wait_exit`, `since`/`next_offset`, `ready`) built into the tools. Its
 instructions tell agents to launch long-running processes this way, check existing sessions first
 and never poll. Without MCP, agents can use the same `fire cli` commands from a shell: commands

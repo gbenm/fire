@@ -30,7 +30,8 @@ The server's instructions are a short decision guide, on one line with the criti
    that outlasts it (a deploy), `start_session` with `wait_exit: true`.
 5. Wait on a session with `read_session_output` (`wait_for` a regex, or `wait_exit`) and read only
    what is new with `since: next_offset`; `send_input` returns the reply (`wait_for` a prompt).
-6. Also `signal_session`, `stop_session` and `forget_session`; never run `agents: false` commands;
+6. After a code change, `restart_session` restarts a session and waits for it to be ready in one
+   call. Also `signal_session`, `stop_session` and `forget_session`; never run `agents: false` commands;
    if the project has no config, use `init_project`, then use `get_docs` to edit it; change global
    directories only when the user asks.
 
@@ -269,6 +270,14 @@ do not read structured content:
   "next_offset": 412
 }
 ```
+
+### `restart_session`
+Takes `id`, an optional new `note` (omitted, the session keeps its note), `wait_for` and `timeout`.
+Stops the session if it is running (as `stop_session`), then starts the same command again from the
+same directory under the same id (`fire cli restart`), and waits like `start_session`: for your
+`wait_for` regex, or else the command's `ready` pattern. Works on running and ended sessions, so
+"restart the backend after this change" is one call. Returns the same fields as `start_session`;
+`output` is the new run's. Refuses commands marked `agents: false`.
 
 ### `send_input`
 Takes `id` and `text`, and types the text followed by Enter into the session's terminal
