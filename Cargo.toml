@@ -32,7 +32,7 @@ dirs = "7.0.0"
 libc = "0.2.191"
 yaml_serde = "0.10.7"
 serde = { version = "1.0.229", features = ["derive"] }
-rmcp = { version = "3.11.0", features = ["macros", "server", "transport-io"] }
+rmcp = { version = "3.13.0", features = ["macros", "server", "transport-io"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "io-std"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 toml_edit = "0.25.20"

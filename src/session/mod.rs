@@ -198,6 +198,7 @@ pub(crate) fn handle(args: &[String]) {
         },
         Some("send") => send_cli(&rest[1..]),
         Some("wait") => wait::wait_cli(&rest[1..]),
+        Some("restart") => restart(&rest[1..]),
         Some("__supervise") => match &rest[1..] {
             [id] => supervisor::supervise(id, pty::DEFAULT_ROWS, pty::DEFAULT_COLS),
             [id, rows, cols] => supervisor::supervise(
@@ -269,6 +270,61 @@ fn start(args: &[String]) {
         fail("Usage: fire --bg [-m \"short context\"] [--new] <command> [args...]");
     }
     start_detached(command, note, force_new, from_agent, false);
+}
+
+const RESTART_USAGE: &str = "Usage: fire cli restart [-m \"note\"] <id>";
+
+/// `fire cli restart <id>`: stops the session if it runs, then starts its command again from its
+/// directory under the same id (keeping its note unless `-m` gives a new one), waiting for its
+/// `ready` pattern like `fire --bg`.
+fn restart(args: &[String]) {
+    let mut note = None;
+    let mut from_agent = false;
+    let mut id = None;
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--agent" => from_agent = true,
+            "-m" | "--note" => {
+                note = Some(
+                    words
+                        .next()
+                        .unwrap_or_else(|| fail("-m requires a short note"))
+                        .clone(),
+                )
+            }
+            _ if id.is_none() => id = Some(word.clone()),
+            _ => fail(RESTART_USAGE),
+        }
+    }
+    let Some(id) = id else { fail(RESTART_USAGE) };
+    let Some(session) = load(&id) else {
+        fail(&format!("No session `{id}`. See: fire cli ps -a"))
+    };
+    if session.is_running() {
+        if from_agent {
+            // Same refusal as starting it: an agent can't restart what it couldn't start.
+            let config = crate::config::load_config_from(Path::new(&session.cwd));
+            if let Some(resolved) = crate::resolve::resolve_command(&config, &session.command) {
+                refuse_if_not_for_agents(&session.command, &resolved);
+            }
+        }
+        if let Err(err) = stop_session(&id) {
+            fail(&err)
+        }
+        // `fire --bg` reuses a session only once its record says it ended.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while load(&id).is_some_and(|current| current.is_running()) {
+            if Instant::now() >= deadline {
+                fail(&format!("{id} did not stop; see: fire cli ps"))
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+    if let Err(err) = std::env::set_current_dir(&session.cwd) {
+        fail(&format!("Can't restart {id} from {}: {err}", session.cwd))
+    }
+    start_detached(&session.command, note, false, from_agent, false);
 }
 
 /// Refuses commands the user reserved for humans (`agents: false` on it or an ancestor).
@@ -864,7 +920,7 @@ struct PsFilter {
     stopped: bool,
 }
 
-pub(crate) const PS_FLAGS: [(&str, &str); 5] = [
+pub(crate) const PS_FLAGS: [(&str, &str); 6] = [
     ("--all", "Show every session, running or ended"),
     ("-a", "Show every session, running or ended"),
     ("--exited", "Show sessions that ended, whatever the reason"),
@@ -873,6 +929,10 @@ pub(crate) const PS_FLAGS: [(&str, &str); 5] = [
         "Show sessions that failed or whose supervisor died",
     ),
     ("--stopped", "Show sessions stopped with fire cli kill"),
+    (
+        "--json",
+        "Print the sessions as JSON (the fields of MCP list_sessions)",
+    ),
 ];
 
 impl PsFilter {
@@ -909,14 +969,29 @@ impl PsFilter {
 }
 
 fn print_sessions(args: &[String]) {
+    let json = args.iter().any(|arg| arg == "--json");
+    let args: Vec<String> = args
+        .iter()
+        .filter(|arg| *arg != "--json")
+        .cloned()
+        .collect();
+    let args = &args[..];
     let filter = PsFilter::parse(args).unwrap_or_else(|err| {
         fail(&format!(
-            "{err}. Usage: fire cli ps [-a|--all] [--exited] [--failed] [--stopped]"
+            "{err}. Usage: fire cli ps [-a|--all] [--exited] [--failed] [--stopped] [--json]"
         ))
     });
     let (sessions, hidden): (Vec<Session>, Vec<Session>) = list_sessions()
         .into_iter()
         .partition(|session| filter.matches(session));
+    if json {
+        let infos: Vec<SessionInfo> = sessions.into_iter().map(Session::info).collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&infos).expect("sessions serialize")
+        );
+        return;
+    }
     let hint = || {
         if !hidden.is_empty() {
             let failed = hidden.iter().filter(|session| session.is_failed()).count();

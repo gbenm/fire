@@ -33,7 +33,14 @@ pub(crate) fn handle_cli_command(command_args: &[String]) {
             if cli == "cli"
                 && matches!(
                     sub.as_str(),
-                    "bg" | "ps" | "logs" | "fg" | "kill" | "send" | "wait" | "__supervise"
+                    "bg" | "ps"
+                        | "logs"
+                        | "fg"
+                        | "kill"
+                        | "send"
+                        | "wait"
+                        | "restart"
+                        | "__supervise"
                 ) =>
         {
             crate::session::handle(command_args)
@@ -76,7 +83,7 @@ pub(crate) fn handle_cli_command(command_args: &[String]) {
             eprintln!("  fire cli completion install [bash|zsh|fish|nushell|all]");
             eprintln!("  fire cli mcp install [<host>] [--print]");
             eprintln!("  fire cli mcp uninstall <host> [--print]");
-            eprintln!("  fire cli ps [-a|--all] [--exited] [--failed] [--stopped] | logs [-f] <id> [lines] | fg <id> | send [--wait] <id> <text> | wait [--for REGEX] <id> | kill <id> [SIGNAL]");
+            eprintln!("  fire cli ps [-a|--all] [--exited] [--failed] [--stopped] | logs [-f] <id> [lines] | fg <id> | send [--wait] <id> <text> | wait [--for REGEX] <id> | restart <id> | kill <id> [SIGNAL]");
             process::exit(1);
         }
     }
@@ -313,13 +320,14 @@ fn print_cli_help() {
     println!("  completion  Manage shell completion scripts");
     println!("  mcp      Start or configure the MCP server for supported agent hosts");
     println!("  bg       Deprecated: use fire --bg [-m \"note\"] [--new] <command>");
-    println!("  ps [-a|--all] [--exited] [--failed] [--stopped]  List running sessions (all projects); flags show ended ones");
+    println!("  ps [-a|--all] [--exited] [--failed] [--stopped] [--json]  List running sessions (all projects); flags show ended ones; --json for scripts");
     println!("  logs [-f|--follow] [--since OFFSET] <id> [lines]  Show the last lines of a session's output; -f keeps streaming it until the program exits (Ctrl+C stops following, it keeps running); --since prints only what came after OFFSET");
     println!("  fg <id>  Attach to a session (Ctrl+Z detaches, shell `fg` reattaches)");
     println!(
         "  send [--raw] [--wait | --wait-for REGEX] [--idle MS] [--timeout SECS] <id> <text>  Type a line into a session (--raw: exact keys, e.g. '\\x03'); --wait/--wait-for print the reply"
     );
     println!("  wait [--for REGEX] [--idle MS] [--timeout SECS] [--since OFFSET] <id> [lines]  Block until the session exits (its exit code) or its output matches REGEX (0); 124 on timeout, it keeps running. Prints the output and `next: --since N`");
+    println!("  restart [-m \"note\"] <id>  Stop a session if it runs and start its command again (same id, directory and note), waiting for `ready`");
     println!("  kill <id> [SIGNAL]  Stop a session (TERM, then KILL), or send SIGNAL (INT, HUP, USR1...)");
 }
 

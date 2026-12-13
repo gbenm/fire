@@ -378,6 +378,19 @@ struct StartSessionRequest {
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct RestartSessionRequest {
+    /// Session id, as returned by `list_sessions`.
+    id: String,
+    /// New short note; omit it to keep the current one.
+    note: Option<String>,
+    /// Wait until this regex appears in the output. Defaults to the command's configured `ready`
+    /// pattern, if any.
+    wait_for: Option<String>,
+    /// Most seconds to wait (default 50, max 600).
+    timeout: Option<f64>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 struct SendInputRequest {
     /// Session id.
     id: String,
@@ -1061,6 +1074,16 @@ impl FireMcpServer {
     }
 
     #[tool(
+        description = "Restart a session in one step, e.g. after changing code: stops it if it is running, then starts the same command again from the same directory under the same id (keeping its note unless you pass `note`), and waits until the command's `ready` pattern (or your `wait_for` regex) appears, bounded by `timeout` seconds (default 50). Works on running and ended sessions. Returns the same fields as `start_session`. Fails for commands the user reserved for humans (`agents: false`)."
+    )]
+    async fn restart_session(
+        &self,
+        Parameters(request): Parameters<RestartSessionRequest>,
+    ) -> Json<StartSessionResult> {
+        Json(blocking(move || restart_session_blocking(request)).await)
+    }
+
+    #[tool(
         description = "Type into a running session's terminal (it runs on a pty) and get the reply: a line of text followed by Enter, or with `raw: true` exact keys such as `q`, `\\x03` (Ctrl+C) or `\\e[A` (up arrow). It returns the output written after the input (`output`), once `wait_for` (regex, e.g. a REPL prompt like `mydb=#`) appears, or else once the output stays quiet for `idle_ms` (default 500); bounded by `timeout` seconds (default 50). Use `next_offset` with `read_session_output` to read anything later. `wait: false` returns right after typing."
     )]
     async fn send_input(
@@ -1370,19 +1393,35 @@ fn start_session_blocking(request: StartSessionRequest) -> StartSessionResult {
         Ok(pattern) => pattern,
         Err(err) => return refused(err),
     };
-    let config = crate::config::load_config_from(&requested_cwd(cwd.as_deref()));
-    let ready = crate::resolve::resolve_command(&config, &tokens)
-        .and_then(|resolved| crate::session::ready_pattern(&resolved));
-
+    let ready = ready_of(&requested_cwd(cwd.as_deref()), &tokens);
     let mut cli_args = vec!["--bg", "--agent", "-m", note.as_str()];
     cli_args.extend(tokens.iter().map(String::as_str));
     let mut result = StartSessionResult::from(run_fire_result(&cli_args, cwd.as_deref()));
+    // Reported by `fire --bg` when it reuses the session this command already has here.
+    result.already_running = result.ok && result.stderr.contains("already running here");
+    wait_after_start(result, explicit, ready, wait_exit == Some(true), timeout)
+}
+
+/// The `ready` pattern of `command` as resolved from `cwd`.
+fn ready_of(cwd: &std::path::Path, command: &[String]) -> Option<String> {
+    let config = crate::config::load_config_from(cwd);
+    crate::resolve::resolve_command(&config, command)
+        .and_then(|resolved| crate::session::ready_pattern(&resolved))
+}
+
+/// After `fire --bg` or `fire cli restart` started a session: waits for `explicit`, else for the
+/// command's `ready` pattern (unless it was already running), or until it exits, and adds what
+/// was read to the result.
+fn wait_after_start(
+    mut result: StartSessionResult,
+    explicit: Option<regex::Regex>,
+    ready: Option<String>,
+    wait_exit: bool,
+    timeout: Option<f64>,
+) -> StartSessionResult {
     let Some(id) = result.session_id.clone() else {
         return result;
     };
-    // Reported by `fire --bg` when it reuses the session this command already has here.
-    result.already_running = result.stderr.contains("already running here");
-
     let pattern = match explicit {
         Some(pattern) => Some(pattern),
         None if !result.already_running => {
@@ -1401,7 +1440,7 @@ fn start_session_blocking(request: StartSessionRequest) -> StartSessionResult {
     };
     let until = crate::session::wait::Until {
         pattern,
-        exit: wait_exit == Some(true),
+        exit: wait_exit,
         idle: None,
     };
     let lines = result.already_running.then_some(20);
@@ -1411,6 +1450,40 @@ fn start_session_blocking(request: StartSessionRequest) -> StartSessionResult {
         result.read = Some(ReadResult::from_waited(waited, lines));
     }
     result
+}
+
+fn restart_session_blocking(request: RestartSessionRequest) -> StartSessionResult {
+    let RestartSessionRequest {
+        id,
+        note,
+        wait_for,
+        timeout,
+    } = request;
+    let refused = |stderr: String| {
+        StartSessionResult::from(CliResult {
+            ok: false,
+            stdout: String::new(),
+            stderr,
+        })
+    };
+    let explicit = match optional_pattern(wait_for.as_deref()) {
+        Ok(pattern) => pattern,
+        Err(err) => return refused(err),
+    };
+    let Some(session) = crate::session::list_sessions()
+        .into_iter()
+        .find(|session| session.id == id)
+    else {
+        return refused(format!("no session `{id}`; see list_sessions"));
+    };
+    let ready = ready_of(std::path::Path::new(&session.cwd), &session.command);
+    let mut cli_args = vec!["restart", "--agent"];
+    if let Some(note) = note.as_deref() {
+        cli_args.extend(["-m", note]);
+    }
+    cli_args.push(&id);
+    let result = StartSessionResult::from(run_fire_cli(&cli_args, None));
+    wait_after_start(result, explicit, ready, false, timeout)
 }
 
 fn prune_missing_globals() -> GlobalResult {
@@ -1451,7 +1524,7 @@ fn to_json<T: Serialize>(value: &T) -> String {
 
 /// Single line on purpose: some MCP clients only show the first line, or a truncated prefix,
 /// of a server's instructions. The critical rule therefore comes first.
-const INSTRUCTIONS: &str = "Long-running fire commands always use `start_session`, never your own shell, and you never poll with sleep loops: the tools wait for you. Decide in order: 1) find the command with `search_commands` and pass your working directory as `cwd`; 2) check `list_sessions` and reuse a matching session; 3) if it is `long_running: true` or will not exit on its own, call `start_session` with a short `note` (it returns once the server is ready); if it is finite, call `run_command`, or for one that outlasts it (a deploy) `start_session` with `wait_exit: true`. To wait on a session use `read_session_output` with `wait_for` (regex) or `wait_exit`, and `since: next_offset` to read only what is new; `send_input` returns the reply (`wait_for` a prompt). Also `signal_session`, `stop_session`, `forget_session`. Never run `agents: false` commands. If there is no fire config, use `init_project`; use `get_docs` to edit configs. Change global setup only when the user asks.";
+const INSTRUCTIONS: &str = "Long-running fire commands always use `start_session`, never your own shell, and you never poll with sleep loops: the tools wait for you. Decide in order: 1) find the command with `search_commands` and pass your working directory as `cwd`; 2) check `list_sessions` and reuse a matching session; 3) if it is `long_running: true` or will not exit on its own, call `start_session` with a short `note` (it returns once the server is ready); if it is finite, call `run_command`, or for one that outlasts it (a deploy) `start_session` with `wait_exit: true`. To wait on a session use `read_session_output` with `wait_for` (regex) or `wait_exit`, and `since: next_offset` to read only what is new; `send_input` returns the reply (`wait_for` a prompt). After a code change, `restart_session` restarts and waits for ready in one call. Also `signal_session`, `stop_session`, `forget_session`. Never run `agents: false` commands. If there is no fire config, use `init_project`; use `get_docs` to edit configs. Change global setup only when the user asks.";
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for FireMcpServer {

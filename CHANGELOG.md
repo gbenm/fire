@@ -6,6 +6,11 @@ reconstructed from the git history.
 
 ## [Unreleased]
 
+### Added
+- `fire cli restart [-m "note"] <id>` and MCP `restart_session`: stop a session if it runs and
+  start its command again (same id, directory and note), waiting for `ready`, in one step.
+- `fire cli ps --json`: the sessions as JSON, with the fields of MCP `list_sessions`.
+
 ## [3.4.0] - 2026-12-12
 
 ### Added

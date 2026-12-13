@@ -122,6 +122,8 @@ fire cli wait --for 'listening' api-dev-3f2a       # ...or until its output matc
 fire cli logs --since 4096 api-dev-3f2a            # only the output after an offset
 fire cli kill api-dev-3f2a HUP                     # send a signal (INT, HUP, USR1, 9, ...)
 fire cli kill api-dev-3f2a                         # stop it: TERM, then KILL after 5s
+fire cli restart api-dev-3f2a                      # stop it if it runs and start it again (same id), waiting for `ready`
+fire cli ps --json                                 # sessions as JSON, for scripts
 ```
 
 - `-m` / `--note` is a **very short context** about why the command was started. It shows up in

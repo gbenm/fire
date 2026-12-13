@@ -258,7 +258,9 @@ fn core_children_for_path(path: &[String], prefix: &str) -> Option<Vec<Completio
         });
     }
 
-    if path.len() >= 2 && ["fg", "send", "kill", "logs", "wait"].contains(&path[1].as_str()) {
+    if path.len() >= 2
+        && ["fg", "send", "kill", "logs", "wait", "restart"].contains(&path[1].as_str())
+    {
         let suggestions = core_cli_session_args(
             &path[1],
             &path[2..],
@@ -366,6 +368,10 @@ fn core_cli_children(prefix: &str) -> Vec<CompletionSuggestion> {
             description: Some(
                 "Wait until a session exits or its output matches a regex".to_string(),
             ),
+        },
+        CompletionSuggestion {
+            value: "restart".to_string(),
+            description: Some("Stop a session if it runs and start its command again".to_string()),
         },
         CompletionSuggestion {
             value: "kill".to_string(),
@@ -543,6 +549,15 @@ fn core_cli_session_args(
             )],
             described(sessions(false)),
         ),
+        ("restart", typed) => flags_then_session(
+            typed,
+            &[],
+            &[
+                ("-m", RESTART_NOTE_DESCRIPTION),
+                ("--note", RESTART_NOTE_DESCRIPTION),
+            ],
+            described(sessions(false)),
+        ),
         ("wait", typed) => flags_then_session(
             typed,
             &[],
@@ -573,6 +588,8 @@ fn core_cli_session_args(
         _ => Vec::new(),
     }
 }
+
+const RESTART_NOTE_DESCRIPTION: &str = "New note for the session (default: keep its note)";
 
 const FOLLOW_DESCRIPTION: &str =
     "Stream new output until the program exits (Ctrl+C stops following, it keeps running)";
@@ -1634,6 +1651,7 @@ commands:
                 "fg",
                 "send",
                 "wait",
+                "restart",
                 "kill"
             ]
         );
@@ -1669,7 +1687,7 @@ commands:
             ],
         );
         let names: Vec<String> = values.into_iter().map(|it| it.value).collect();
-        assert_eq!(names, vec!["--all", "--exited", "--stopped"]);
+        assert_eq!(names, vec!["--all", "--exited", "--stopped", "--json"]);
     }
 
     #[test]
