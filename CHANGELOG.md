@@ -6,6 +6,8 @@ reconstructed from the git history.
 
 ## [Unreleased]
 
+## [3.5.0] - 2026-12-13
+
 ### Added
 - `fire cli restart [-m "note"] <id>` and MCP `restart_session`: stop a session if it runs and
   start its command again (same id, directory and note), waiting for `ready`, in one step.
@@ -359,7 +361,8 @@ Version bump only.
 - First release: commands from YAML, namespaces and groups, global install, `include`, `init`,
   `runner` / `fallback_runner` / `check`, `before`, placeholders and macros, completion.
 
-[Unreleased]: https://github.com/gbenm/fire/compare/v3.4.0...HEAD
+[Unreleased]: https://github.com/gbenm/fire/compare/v3.5.0...HEAD
+[3.5.0]: https://github.com/gbenm/fire/compare/v3.4.0...v3.5.0
 [3.4.0]: https://github.com/gbenm/fire/compare/v3.3.2...v3.4.0
 [3.3.2]: https://github.com/gbenm/fire/compare/v3.3.1...v3.3.2
 [3.3.1]: https://github.com/gbenm/fire/compare/v3.3.0...v3.3.1
