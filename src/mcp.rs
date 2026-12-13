@@ -991,7 +991,7 @@ impl FireMcpServer {
     }
 
     #[tool(
-        description = "Discover the user's configured `fire` commands. Pass your working directory as `cwd` to see that project's local commands; omit it to use the server's directory. `path` is the exact command to run. Omit `query` or pass an empty string to list everything; otherwise it is a case-insensitive substring over paths, descriptions, and exec/eval templates. Underlying templates are hidden by default; request `include_exec` only for context, and never copy or run them directly. Use this first when the user names an app, service or task you don't recognize, and before writing your own build/test/run/deploy commands."
+        description = "Discover the user's configured `fire` commands. Pass your working directory as `cwd` to see that project's local commands; omit it to use the server's directory. `path` is the exact command to run. Omit `query` or pass an empty string to list everything; otherwise it is a case-insensitive substring over paths, descriptions, and exec/eval templates. Underlying templates are hidden by default; request `include_exec` only for context, and never copy or run them directly. Use this first when the user names an app, service or task you don't recognize, and before writing your own build/test/run/deploy commands. If the project has a fire config but no command fits the task (a deploy, a migration, a long build), add one to that config (see `get_docs`) and run it through fire, never through your shell's background mode."
     )]
     fn search_commands(
         &self,
@@ -1524,7 +1524,7 @@ fn to_json<T: Serialize>(value: &T) -> String {
 
 /// Single line on purpose: some MCP clients only show the first line, or a truncated prefix,
 /// of a server's instructions. The critical rule therefore comes first.
-const INSTRUCTIONS: &str = "Long-running fire commands always use `start_session`, never your own shell, and you never poll with sleep loops: the tools wait for you. Decide in order: 1) find the command with `search_commands` and pass your working directory as `cwd`; 2) check `list_sessions` and reuse a matching session; 3) if it is `long_running: true` or will not exit on its own, call `start_session` with a short `note` (it returns once the server is ready); if it is finite, call `run_command`, or for one that outlasts it (a deploy) `start_session` with `wait_exit: true`. To wait on a session use `read_session_output` with `wait_for` (regex) or `wait_exit`, and `since: next_offset` to read only what is new; `send_input` returns the reply (`wait_for` a prompt). After a code change, `restart_session` restarts and waits for ready in one call. Also `signal_session`, `stop_session`, `forget_session`. Never run `agents: false` commands. If there is no fire config, use `init_project`; use `get_docs` to edit configs. Change global setup only when the user asks.";
+const INSTRUCTIONS: &str = "Long-running fire commands always use `start_session`, never your own shell, and you never poll with sleep loops: the tools wait for you. Decide in order: 1) find the command with `search_commands` and pass your working directory as `cwd`; 2) check `list_sessions` and reuse a matching session; 3) if it is `long_running: true` or will not exit on its own, call `start_session` with a short `note` (it returns once the server is ready); if it is finite, call `run_command`, or for one that outlasts it (a deploy) `start_session` with `wait_exit: true`. To wait on a session use `read_session_output` with `wait_for` (regex) or `wait_exit`, and `since: next_offset` to read only what is new; `send_input` returns the reply (`wait_for` a prompt). After a code change, `restart_session` restarts and waits for ready in one call. Also `signal_session`, `stop_session`, `forget_session`. Never run `agents: false` commands. If the project has a fire config but no command fits the task (a deploy, a migration), add it to that config (read `get_docs` `commands-and-args` and `sessions`) and run it through fire: never your shell's background mode instead. If there is no fire config, use `init_project`; use `get_docs` to edit configs. Change global setup only when the user asks.";
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for FireMcpServer {
@@ -1583,6 +1583,9 @@ mod tests {
         position("`wait_for`");
         position("`since: next_offset`");
         position("`stop_session`");
+        // A missing command is added to the config, not run around fire.
+        position("no command fits the task");
+        position("never your shell's background mode");
         // One rule for the shell, and no hints meant for the human user.
         assert!(!INSTRUCTIONS.contains("ad hoc"));
         assert!(!INSTRUCTIONS.contains("in your shell as"));

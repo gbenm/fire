@@ -23,7 +23,9 @@ The server's instructions are a short decision guide, on one line with the criti
 
 1. Long-running commands always go through `start_session`, never the agent's own shell, and the
    agent never polls with sleep loops: the tools wait.
-2. Find the command with `search_commands` before writing one.
+2. Find the command with `search_commands` before writing one. If the project has a fire config
+   but no command fits the task (a deploy, a migration), the agent adds it to that config and runs
+   it through fire, never through its shell's background mode.
 3. Check `list_sessions` and reuse what is already running.
 4. Long-running (`long_running: true`, or it doesn't exit on its own): `start_session` with a
    note; it returns once the server is ready. Finite (build, test, lint): `run_command`, or for one

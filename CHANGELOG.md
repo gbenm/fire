@@ -6,6 +6,12 @@ reconstructed from the git history.
 
 ## [Unreleased]
 
+### Changed
+
+- MCP instructions: when a project has a fire config but no command fits the task (a deploy, a
+  migration), agents add it to the config and run it through fire instead of their shell's
+  background mode.
+
 ## [3.5.0] - 2026-12-13
 
 ### Added
