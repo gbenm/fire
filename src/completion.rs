@@ -258,7 +258,7 @@ fn core_children_for_path(path: &[String], prefix: &str) -> Option<Vec<Completio
         });
     }
 
-    if path.len() >= 2 && ["fg", "send", "kill", "logs"].contains(&path[1].as_str()) {
+    if path.len() >= 2 && ["fg", "send", "kill", "logs", "wait"].contains(&path[1].as_str()) {
         let suggestions = core_cli_session_args(
             &path[1],
             &path[2..],
@@ -360,6 +360,12 @@ fn core_cli_children(prefix: &str) -> Vec<CompletionSuggestion> {
         CompletionSuggestion {
             value: "send".to_string(),
             description: Some("Type into a session".to_string()),
+        },
+        CompletionSuggestion {
+            value: "wait".to_string(),
+            description: Some(
+                "Wait until a session exits or its output matches a regex".to_string(),
+            ),
         },
         CompletionSuggestion {
             value: "kill".to_string(),
@@ -505,37 +511,58 @@ fn core_cli_session_args(
     };
     match (command, typed) {
         ("fg", []) => described(sessions(true)),
-        ("send", []) => {
-            let mut suggestions = vec![CompletionSuggestion {
-                value: "--raw".to_string(),
-                description: Some(
-                    "Send the text as-is: escapes like \\x03 and \\e, no trailing Enter"
-                        .to_string(),
+        ("send", typed) => flags_then_session(
+            typed,
+            &[
+                (
+                    "--raw",
+                    "Send the text as-is: escapes like \\x03 and \\e, no trailing Enter",
                 ),
-            }];
-            suggestions.extend(described(sessions(true)));
-            suggestions
-        }
-        ("send", [flag]) if flag == "--raw" => described(sessions(true)),
+                (
+                    "--wait",
+                    "Print the reply: the output until it is quiet (--idle MS, default 500)",
+                ),
+            ],
+            &[
+                (
+                    "--wait-for",
+                    "Print the reply: the output until this regex appears",
+                ),
+                ("--idle", "Milliseconds of quiet output that end the reply"),
+                ("--timeout", "Most seconds to wait for the reply"),
+            ],
+            described(sessions(true)),
+        ),
         ("kill", []) => described(sessions(false)),
-        ("logs", typed) => {
-            let follow = typed.iter().any(|word| word == "-f" || word == "--follow");
-            if typed.len() > usize::from(follow) {
-                return Vec::new();
-            }
-            let mut suggestions = Vec::new();
-            if !follow {
-                suggestions.extend(["-f", "--follow"].map(|flag| CompletionSuggestion {
-                    value: flag.to_string(),
-                    description: Some(
-                        "Stream new output until the program exits (Ctrl+C stops following, it keeps running)"
-                            .to_string(),
-                    ),
-                }));
-            }
-            suggestions.extend(described(sessions(false)));
-            suggestions
-        }
+        ("logs", typed) => flags_then_session(
+            typed,
+            &[("-f", FOLLOW_DESCRIPTION), ("--follow", FOLLOW_DESCRIPTION)],
+            &[(
+                "--since",
+                "Only the output after this offset (printed as `next: --since N`)",
+            )],
+            described(sessions(false)),
+        ),
+        ("wait", typed) => flags_then_session(
+            typed,
+            &[],
+            &[
+                ("--for", "Wait until this regex appears in the output"),
+                (
+                    "--timeout",
+                    "Give up after this many seconds (exit 124; it keeps running)",
+                ),
+                (
+                    "--idle",
+                    "Return once the output is quiet for this many milliseconds",
+                ),
+                (
+                    "--since",
+                    "Only the output after this offset (printed as `next: --since N`)",
+                ),
+            ],
+            described(sessions(false)),
+        ),
         ("kill", [id]) if running(id) => crate::session::SIGNALS
             .iter()
             .map(|(name, description)| CompletionSuggestion {
@@ -545,6 +572,44 @@ fn core_cli_session_args(
             .collect(),
         _ => Vec::new(),
     }
+}
+
+const FOLLOW_DESCRIPTION: &str =
+    "Stream new output until the program exits (Ctrl+C stops following, it keeps running)";
+
+/// Flags, then one session id. `switches` take no value; `valued` take the next word (nothing is
+/// suggested for it). Once the id is typed, nothing more is suggested. Flags already typed are
+/// not suggested again, nor their aliases (same description).
+fn flags_then_session(
+    typed: &[String],
+    switches: &[(&str, &str)],
+    valued: &[(&str, &str)],
+    ids: Vec<CompletionSuggestion>,
+) -> Vec<CompletionSuggestion> {
+    let mut used = Vec::new();
+    let mut words = typed.iter();
+    while let Some(word) = words.next() {
+        if let Some(flag) = valued.iter().find(|(flag, _)| flag == word) {
+            if words.next().is_none() {
+                return Vec::new();
+            }
+            used.push(flag.1);
+        } else if let Some(flag) = switches.iter().find(|(flag, _)| flag == word) {
+            used.push(flag.1);
+        } else {
+            return Vec::new();
+        }
+    }
+    switches
+        .iter()
+        .chain(valued)
+        .filter(|(_, description)| !used.contains(description))
+        .map(|(flag, description)| CompletionSuggestion {
+            value: flag.to_string(),
+            description: Some(description.to_string()),
+        })
+        .chain(ids)
+        .collect()
 }
 
 fn core_cli_completion_children(prefix: &str) -> Vec<CompletionSuggestion> {
@@ -1568,6 +1633,7 @@ commands:
                 "logs",
                 "fg",
                 "send",
+                "wait",
                 "kill"
             ]
         );
@@ -1627,12 +1693,34 @@ commands:
                 .collect()
         };
         assert_eq!(values("fg", &[]), ["api-1"]);
-        assert_eq!(values("send", &[]), ["--raw", "api-1"]);
-        assert_eq!(values("send", &["--raw"]), ["api-1"]);
+        assert_eq!(
+            values("send", &[]),
+            [
+                "--raw",
+                "--wait",
+                "--wait-for",
+                "--idle",
+                "--timeout",
+                "api-1"
+            ]
+        );
+        assert_eq!(
+            values("send", &["--raw"]),
+            ["--wait", "--wait-for", "--idle", "--timeout", "api-1"]
+        );
+        assert!(values("send", &["--wait-for"]).is_empty());
+        assert_eq!(
+            values("wait", &["--for", "up"]),
+            ["--timeout", "--idle", "--since", "api-1", "old-2"]
+        );
+        assert!(values("wait", &["api-1"]).is_empty());
         assert!(values("send", &["api-1"]).is_empty());
-        assert_eq!(values("logs", &[]), ["-f", "--follow", "api-1", "old-2"]);
-        assert_eq!(values("logs", &["-f"]), ["api-1", "old-2"]);
-        assert_eq!(values("logs", &["--follow"]), ["api-1", "old-2"]);
+        assert_eq!(
+            values("logs", &[]),
+            ["-f", "--follow", "--since", "api-1", "old-2"]
+        );
+        assert_eq!(values("logs", &["-f"]), ["--since", "api-1", "old-2"]);
+        assert_eq!(values("logs", &["--follow"]), ["--since", "api-1", "old-2"]);
         assert!(values("logs", &["-f", "api-1"]).is_empty());
         assert_eq!(values("kill", &[]), ["api-1", "old-2"]);
         assert!(values("kill", &["api-1"]).contains(&"TERM".to_string()));

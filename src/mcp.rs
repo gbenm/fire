@@ -45,8 +45,6 @@ pub(crate) struct CommandNode {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) long_running: bool,
     pub(crate) subcommands: Vec<CommandNode>,
-    #[serde(skip)]
-    command: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -168,7 +166,6 @@ fn build_node(
         needs: entry.needs().to_vec(),
         long_running: long_running == Some(true),
         subcommands,
-        command: path_tokens.to_vec(),
     }
 }
 
@@ -270,12 +267,63 @@ struct InitProjectRequest {
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 struct RunCommandRequest {
-    /// Exact command path returned by `search_commands`, including the leading `fire`.
-    path: String,
-    /// Arguments appended as separate, unchanged tokens.
+    /// Exact command path returned by `search_commands`, including the leading `fire`. Pass
+    /// either `path` (+ `args`) or `command`.
+    path: Option<String>,
+    /// Arguments appended to `path` as separate, unchanged tokens.
     args: Option<Vec<String>>,
+    /// The command and its arguments as tokens, without the leading `fire`, e.g.
+    /// `["api", "migrate", "up"]`. Alternative to `path` + `args`.
+    command: Option<Vec<String>>,
     /// Project directory to resolve and run the command from. Defaults to the server's cwd.
     cwd: Option<String>,
+    /// Seconds before the command is stopped (default 60, max 600). For anything longer, use
+    /// `start_session` with `wait_exit: true`.
+    timeout: Option<f64>,
+}
+
+/// The two ways a tool takes a command: `path` (+ `args`) as `search_commands` returns it, or
+/// `command` tokens. Returns the tokens without `fire`.
+fn command_tokens(
+    path: Option<String>,
+    args: Option<Vec<String>>,
+    command: Option<Vec<String>>,
+) -> Result<Vec<String>, String> {
+    match (path, command) {
+        (Some(path), None) => {
+            let mut words = path.split_whitespace();
+            if words.next() != Some("fire") {
+                return Err(format!(
+                    "`path` starts with `fire` (as `search_commands` returns it), got `{path}`"
+                ));
+            }
+            let mut tokens: Vec<String> = words.map(str::to_string).collect();
+            tokens.extend(args.unwrap_or_default());
+            Ok(tokens)
+        }
+        (None, Some(command)) if args.is_none() => Ok(command),
+        (None, Some(_)) => Err("`args` goes with `path`; with `command`, put them in it".into()),
+        _ => Err("pass exactly one of `path` (+ `args`) or `command`".into()),
+    }
+}
+
+const DEFAULT_WAIT_SECS: f64 = 50.0;
+const MAX_WAIT_SECS: f64 = 600.0;
+
+fn wait_timeout(timeout: Option<f64>, default: f64) -> Duration {
+    Duration::from_secs_f64(
+        timeout
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .unwrap_or(default)
+            .min(MAX_WAIT_SECS),
+    )
+}
+
+fn optional_pattern(pattern: Option<&str>) -> Result<Option<regex::Regex>, String> {
+    pattern
+        .filter(|pattern| !pattern.is_empty())
+        .map(crate::session::wait::parse_pattern)
+        .transpose()
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -290,20 +338,43 @@ struct ListSessionsRequest {
 struct SessionOutputRequest {
     /// Session id, as returned by `list_sessions`.
     id: String,
-    /// How many trailing lines of output to return (default 100).
+    /// How many trailing lines of output to return when `since` is omitted (default 100).
     lines: Option<usize>,
+    /// `next_offset` from an earlier result: return only the output written after it.
+    since: Option<u64>,
+    /// Wait until this regex appears in the output (from `since`, else from the start), e.g.
+    /// `listening on|error`. Lines fire itself prints (`[fire] ...`) never match.
+    wait_for: Option<String>,
+    /// Wait until the program exits, e.g. a deploy or a test run started as a session.
+    wait_exit: Option<bool>,
+    /// Most seconds to wait (default 50, max 600). On timeout `waited` is `timeout`: call again
+    /// with `since: next_offset` to keep waiting.
+    timeout: Option<f64>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 struct StartSessionRequest {
     /// The fire command path plus its arguments, one token per item, without the leading `fire`,
-    /// e.g. `["api", "dev", "--port", "3000"]` for `fire api dev --port 3000`.
-    command: Vec<String>,
+    /// e.g. `["api", "dev", "--port", "3000"]` for `fire api dev --port 3000`. Pass either
+    /// `command` or `path` (+ `args`).
+    command: Option<Vec<String>>,
+    /// Exact command path returned by `search_commands`, including the leading `fire`.
+    path: Option<String>,
+    /// Arguments appended to `path` as separate, unchanged tokens.
+    args: Option<Vec<String>>,
     /// Very short context about why you are starting it (e.g. "api for auth e2e tests"). Other
     /// agents and the user see it in `list_sessions`.
     note: String,
     /// Project directory to resolve and run the command from. Defaults to the server's cwd.
     cwd: Option<String>,
+    /// Wait until this regex appears in the output. Defaults to the command's configured `ready`
+    /// pattern, if any.
+    wait_for: Option<String>,
+    /// Wait until the program exits, e.g. a deploy: the result then has its `exit_code`.
+    wait_exit: Option<bool>,
+    /// Most seconds to wait (default 50, max 600). On timeout it keeps running: continue with
+    /// `read_session_output` and `since: next_offset`.
+    timeout: Option<f64>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -315,6 +386,15 @@ struct SendInputRequest {
     /// Send `text` as keys, without Enter, interpreting escapes: `\r` (Enter), `\n`, `\t`,
     /// `\e` (Esc), `\\`, `\xHH` (any byte, e.g. `\x03` = Ctrl+C, `\e[A` = up arrow).
     raw: Option<bool>,
+    /// Wait for the reply until this regex appears, e.g. the prompt of a REPL (`mydb=#`).
+    /// Without it, the reply is complete once the output stays quiet for `idle_ms`.
+    wait_for: Option<String>,
+    /// Milliseconds of quiet output that end the reply when `wait_for` is not given (default 500).
+    idle_ms: Option<u64>,
+    /// Most seconds to wait for the reply (default 50, max 600).
+    timeout: Option<f64>,
+    /// `false` returns right after typing, without the reply.
+    wait: Option<bool>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -476,6 +556,57 @@ struct StartSessionResult {
     session_id: Option<String>,
     stdout: String,
     stderr: String,
+    /// `true` when it was already running here and was reused (not waited for).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    already_running: bool,
+    /// What happened while waiting, and its output since it started.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    read: Option<ReadResult>,
+}
+
+/// Output read from a session, after waiting if asked.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+struct ReadResult {
+    /// `running`, `exited`, `stopped` or `lost`.
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exit_code: Option<i32>,
+    /// Why it returned: `read` (no wait asked), `matched`, `exited`, `idle`, `timeout`, `lost`.
+    waited: crate::session::wait::Reason,
+    /// Plain-text terminal output (stdout and stderr merged, escape sequences removed).
+    output: String,
+    /// More output was written than fits: `output` holds the newest part.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    truncated: bool,
+    /// Pass as `since` to `read_session_output` to get only what comes after.
+    next_offset: u64,
+}
+
+impl ReadResult {
+    fn from_waited(waited: crate::session::wait::Waited, lines: Option<usize>) -> Self {
+        let output = match lines {
+            Some(lines) => crate::session::wait::last_lines(&waited.output, lines),
+            None => waited.output,
+        };
+        Self {
+            status: waited.session.status(),
+            exit_code: waited.session.exit_code,
+            waited: waited.reason,
+            output,
+            truncated: waited.truncated,
+            next_offset: waited.next_offset,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+struct SendInputResult {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    /// The reply: output written after the input (including its echo).
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    reply: Option<ReadResult>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -525,6 +656,8 @@ impl From<CliResult> for StartSessionResult {
             session_id,
             stdout: result.stdout,
             stderr: result.stderr,
+            already_running: false,
+            read: None,
         }
     }
 }
@@ -539,7 +672,11 @@ fn run_fire_cli(args: &[&str], cwd: Option<&str>) -> CliResult {
 fn run_fire_result(args: &[&str], cwd: Option<&str>) -> CliResult {
     let exe = std::env::current_exe().unwrap_or_else(|_| "fire".into());
     let mut command = std::process::Command::new(exe);
-    command.args(args).stdin(std::process::Stdio::null());
+    // The MCP tools wait for `ready` themselves, so they can return the output with it.
+    command
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .env("FIRE_READY_TIMEOUT", "0");
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
@@ -768,8 +905,8 @@ impl BoundedOutput {
 struct SessionOutput {
     #[serde(flatten)]
     session: crate::session::SessionInfo,
-    /// The terminal output (stdout and stderr merged) as plain text.
-    output: String,
+    #[serde(flatten)]
+    read: ReadResult,
 }
 
 #[derive(Debug, Clone)]
@@ -861,58 +998,19 @@ impl FireMcpServer {
     }
 
     #[tool(
-        description = "Run a finite configured command to completion. Pass the exact `path` from `search_commands`, the same `cwd` used for discovery, and optional `args` as separate unchanged tokens. `cwd` defaults to the server's directory. Returns its exit code and separate stdout/stderr, capped at 64 KiB each. Commands have a fixed 60-second timeout. Long-running commands are refused with a hint to use `start_session`; commands marked `agents: false` are also refused."
+        description = "Run a finite configured command to completion and return its exit code and separate stdout/stderr (capped at 64 KiB each). Pass the exact `path` from `search_commands` with optional `args` as separate unchanged tokens, or `command` as tokens without `fire`, plus the same `cwd` used for discovery (defaults to the server's directory). Stopped after `timeout` seconds (default 60, max 600); for longer ones (deploys, long test runs) use `start_session` with `wait_exit: true`. Long-running commands are refused with a hint to use `start_session`; commands marked `agents: false` are also refused."
     )]
-    fn run_command(
+    async fn run_command(
         &self,
-        Parameters(RunCommandRequest { path, args, cwd }): Parameters<RunCommandRequest>,
+        Parameters(RunCommandRequest {
+            path,
+            args,
+            command,
+            cwd,
+            timeout,
+        }): Parameters<RunCommandRequest>,
     ) -> Json<RunCommandResult> {
-        let cwd = requested_cwd(cwd.as_deref());
-        let config = crate::config::load_config_from(&cwd);
-        let context = build_command_context_with_restricted(&config, true);
-        let Some(node) = find_command_node(&context, &path) else {
-            return Json(RunCommandResult::rejected(format!(
-                "unknown configured command path `{path}`; use search_commands and pass its exact path"
-            )));
-        };
-        let Some(resolved) = crate::resolve::resolve_command(&config, &node.command) else {
-            return Json(RunCommandResult::rejected(format!(
-                "unknown configured command path `{path}`; use search_commands and pass its exact path"
-            )));
-        };
-        if !resolved
-            .command_chain
-            .iter()
-            .all(|entry| entry.allows_agents())
-        {
-            return Json(RunCommandResult::rejected(format!(
-                "{path} is not available to agents (the user set `agents: false`); do not run it any other way either, ask the user to run it"
-            )));
-        }
-        if !resolved.command.is_runnable() {
-            return Json(RunCommandResult::rejected(format!(
-                "{path} has no executable action; choose a runnable subcommand from search_commands"
-            )));
-        }
-        let long_running = resolved
-            .command_chain
-            .iter()
-            .rev()
-            .find_map(|entry| entry.spec().and_then(|spec| spec.long_running))
-            == Some(true);
-        if long_running {
-            return Json(RunCommandResult::rejected(format!(
-                "{path} is marked `long_running: true`; use start_session instead"
-            )));
-        }
-
-        let mut command = node.command.clone();
-        command.extend(args.unwrap_or_default());
-        Json(run_command_process(
-            &command,
-            Some(&cwd),
-            RUN_COMMAND_TIMEOUT,
-        ))
+        blocking(move || run_command_blocking(path, args, command, cwd, timeout)).await
     }
 
     #[tool(
@@ -943,48 +1041,33 @@ impl FireMcpServer {
     }
 
     #[tool(
-        description = "Read the last lines of a session's terminal output (stdout and stderr merged, colors and progress redraws cleaned up), plus its status."
+        description = "Read a session's terminal output (stdout and stderr merged, colors and progress redraws cleaned up) and its status, waiting first if asked, so you never poll with sleep loops. By default it returns the last `lines` lines right away. `since: next_offset` (from any earlier result) returns only what was written after it. `wait_for` (regex) waits until it appears; `wait_exit: true` waits until the program exits (a deploy, a test run). Waits are bounded by `timeout` seconds (default 50, max 600); `waited` says why it returned (`matched`, `exited`, `timeout`...), and on `timeout` the session keeps running: call again with `since: next_offset`."
     )]
-    fn read_session_output(
+    async fn read_session_output(
         &self,
-        Parameters(SessionOutputRequest { id, lines }): Parameters<SessionOutputRequest>,
+        Parameters(request): Parameters<SessionOutputRequest>,
     ) -> String {
-        match crate::session::read_output(&id, lines.unwrap_or(100)) {
-            Some((session, output)) => to_json(&SessionOutput {
-                session: session.info(),
-                output,
-            }),
-            None => format!("{{\"error\": \"no session `{id}`\"}}"),
-        }
+        blocking(move || read_session_blocking(request)).await
     }
 
     #[tool(
-        description = "Start a configured `fire` command detached, in a managed session. ALWAYS use this for long-running processes (dev servers, watchers, workers, tunnels, log tails) instead of backgrounding them in your own shell: the process survives your shell, and you, other agents and the user can list it, read its output, send input/signals, or stop it. `command` must be a configured fire command (find it with `search_commands`). One command in one cwd is one session: if it is already running, this returns its id and replaces its note instead of starting a duplicate; if it ended (crashed or stopped), it starts again under the same id with the new note. So to restart a server, stop it with `stop_session` and call this again. Returns the session id as `session_id`; then confirm it came up with `read_session_output`. Fails for commands the user reserved for humans (`agents: false`)."
+        description = "Start a configured `fire` command detached, in a managed session. ALWAYS use this for long-running processes (dev servers, watchers, workers, tunnels, log tails) and for finite ones that may outlast `run_command` (deploys), instead of backgrounding them in your own shell: the process survives your shell, and you, other agents and the user can list it, read its output, send input/signals, or stop it. Pass `command` tokens (without `fire`) or `path` (+ `args`) from `search_commands`. One command in one cwd is one session: if it is already running, this returns its id (`already_running: true`) and replaces its note instead of starting a duplicate; if it ended, it starts again under the same id. It waits before returning: until the command's configured `ready` pattern (or your `wait_for` regex) appears, or with `wait_exit: true` until it exits (then `exit_code` is set), bounded by `timeout` seconds (default 50, max 600). The result has `session_id`, `status`, `waited`, the output so far and `next_offset` for `read_session_output`. Fails for commands the user reserved for humans (`agents: false`)."
     )]
-    fn start_session(
+    async fn start_session(
         &self,
-        Parameters(StartSessionRequest { command, note, cwd }): Parameters<StartSessionRequest>,
+        Parameters(request): Parameters<StartSessionRequest>,
     ) -> Json<StartSessionResult> {
-        let mut args = vec!["--bg", "--agent", "-m", note.as_str()];
-        args.extend(command.iter().map(String::as_str));
-        Json(StartSessionResult::from(run_fire_result(
-            &args,
-            cwd.as_deref(),
-        )))
+        Json(blocking(move || start_session_blocking(request)).await)
     }
 
     #[tool(
-        description = "Type into a running session's terminal (it runs on a pty): a line of text followed by Enter, or with `raw: true` exact keys such as `q`, `\\x03` (Ctrl+C) or `\\e[A` (up arrow)."
+        description = "Type into a running session's terminal (it runs on a pty) and get the reply: a line of text followed by Enter, or with `raw: true` exact keys such as `q`, `\\x03` (Ctrl+C) or `\\e[A` (up arrow). It returns the output written after the input (`output`), once `wait_for` (regex, e.g. a REPL prompt like `mydb=#`) appears, or else once the output stays quiet for `idle_ms` (default 500); bounded by `timeout` seconds (default 50). Use `next_offset` with `read_session_output` to read anything later. `wait: false` returns right after typing."
     )]
-    fn send_input(
+    async fn send_input(
         &self,
-        Parameters(SendInputRequest { id, text, raw }): Parameters<SendInputRequest>,
-    ) -> Json<CliResult> {
-        Json(if raw == Some(true) {
-            run_fire_cli(&["send", "--raw", &id, &text], None)
-        } else {
-            run_fire_cli(&["send", &id, &text], None)
-        })
+        Parameters(request): Parameters<SendInputRequest>,
+    ) -> Json<SendInputResult> {
+        Json(blocking(move || send_input_blocking(request)).await)
     }
 
     #[tool(
@@ -1100,6 +1183,236 @@ impl FireMcpServer {
     }
 }
 
+/// Runs blocking work (waits, child processes) off the async runtime's worker threads.
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    tokio::task::spawn_blocking(work)
+        .await
+        .expect("blocking MCP tool panicked")
+}
+
+fn run_command_blocking(
+    path: Option<String>,
+    args: Option<Vec<String>>,
+    command: Option<Vec<String>>,
+    cwd: Option<String>,
+    timeout: Option<f64>,
+) -> Json<RunCommandResult> {
+    let cwd = requested_cwd(cwd.as_deref());
+    let tokens = match command_tokens(path.clone(), args, command) {
+        Ok(tokens) => tokens,
+        Err(err) => return Json(RunCommandResult::rejected(err)),
+    };
+    let label = format!("fire {}", tokens.join(" "));
+    let unknown = || {
+        Json(RunCommandResult::rejected(format!(
+            "unknown configured command path `{label}`; use search_commands and pass its exact path"
+        )))
+    };
+    let config = crate::config::load_config_from(&cwd);
+    if let Some(path) = &path {
+        let context = build_command_context_with_restricted(&config, true);
+        if find_command_node(&context, path).is_none() {
+            return unknown();
+        }
+    }
+    let Some(resolved) = crate::resolve::resolve_command(&config, &tokens) else {
+        return unknown();
+    };
+    let path = format!("fire {}", tokens[..resolved.consumed].join(" "));
+    if !resolved
+        .command_chain
+        .iter()
+        .all(|entry| entry.allows_agents())
+    {
+        return Json(RunCommandResult::rejected(format!(
+            "{path} is not available to agents (the user set `agents: false`); do not run it any other way either, ask the user to run it"
+        )));
+    }
+    if !resolved.command.is_runnable() {
+        return Json(RunCommandResult::rejected(format!(
+            "{path} has no executable action; choose a runnable subcommand from search_commands"
+        )));
+    }
+    let long_running = resolved
+        .command_chain
+        .iter()
+        .rev()
+        .find_map(|entry| entry.spec().and_then(|spec| spec.long_running))
+        == Some(true);
+    if long_running {
+        return Json(RunCommandResult::rejected(format!(
+            "{path} is marked `long_running: true`; use start_session instead"
+        )));
+    }
+    Json(run_command_process(
+        &tokens,
+        Some(&cwd),
+        wait_timeout(timeout, RUN_COMMAND_TIMEOUT.as_secs_f64()),
+    ))
+}
+
+fn read_session_blocking(request: SessionOutputRequest) -> String {
+    let SessionOutputRequest {
+        id,
+        lines,
+        since,
+        wait_for,
+        wait_exit,
+        timeout,
+    } = request;
+    let pattern = match optional_pattern(wait_for.as_deref()) {
+        Ok(pattern) => pattern,
+        Err(err) => return to_json(&serde_json::json!({ "error": err })),
+    };
+    let until = crate::session::wait::Until {
+        pattern,
+        exit: wait_exit == Some(true),
+        idle: None,
+    };
+    match crate::session::wait::wait(
+        &id,
+        since.unwrap_or(0),
+        &until,
+        wait_timeout(timeout, DEFAULT_WAIT_SECS),
+    ) {
+        Ok(waited) => {
+            let session = waited.session.clone().info();
+            let lines = since.is_none().then(|| lines.unwrap_or(100));
+            to_json(&SessionOutput {
+                session,
+                read: ReadResult::from_waited(waited, lines),
+            })
+        }
+        Err(_) => format!("{{\"error\": \"no session `{id}`\"}}"),
+    }
+}
+
+fn send_input_blocking(request: SendInputRequest) -> SendInputResult {
+    let SendInputRequest {
+        id,
+        text,
+        raw,
+        wait_for,
+        idle_ms,
+        timeout,
+        wait,
+    } = request;
+    let failed = |error: String| SendInputResult {
+        ok: false,
+        error: Some(error),
+        reply: None,
+    };
+    let pattern = match optional_pattern(wait_for.as_deref()) {
+        Ok(pattern) => pattern,
+        Err(err) => return failed(err),
+    };
+    let since = crate::session::wait::log_end(&id);
+    let sent = if raw == Some(true) {
+        run_fire_cli(&["send", "--raw", &id, &text], None)
+    } else {
+        run_fire_cli(&["send", &id, &text], None)
+    };
+    if !sent.ok {
+        return failed(sent.stderr);
+    }
+    if wait == Some(false) {
+        return SendInputResult {
+            ok: true,
+            error: None,
+            reply: None,
+        };
+    }
+    let until = crate::session::wait::Until {
+        idle: pattern.is_none().then(|| {
+            Duration::from_millis(idle_ms.unwrap_or(crate::session::DEFAULT_REPLY_IDLE_MS))
+        }),
+        pattern,
+        exit: false,
+    };
+    match crate::session::wait::wait(
+        &id,
+        since.unwrap_or(0),
+        &until,
+        wait_timeout(timeout, DEFAULT_WAIT_SECS),
+    ) {
+        Ok(waited) => SendInputResult {
+            ok: true,
+            error: None,
+            reply: Some(ReadResult::from_waited(waited, None)),
+        },
+        Err(err) => failed(err),
+    }
+}
+
+fn start_session_blocking(request: StartSessionRequest) -> StartSessionResult {
+    let StartSessionRequest {
+        command,
+        path,
+        args,
+        note,
+        cwd,
+        wait_for,
+        wait_exit,
+        timeout,
+    } = request;
+    let refused = |stderr: String| {
+        StartSessionResult::from(CliResult {
+            ok: false,
+            stdout: String::new(),
+            stderr,
+        })
+    };
+    let tokens = match command_tokens(path, args, command) {
+        Ok(tokens) => tokens,
+        Err(err) => return refused(err),
+    };
+    let explicit = match optional_pattern(wait_for.as_deref()) {
+        Ok(pattern) => pattern,
+        Err(err) => return refused(err),
+    };
+    let config = crate::config::load_config_from(&requested_cwd(cwd.as_deref()));
+    let ready = crate::resolve::resolve_command(&config, &tokens)
+        .and_then(|resolved| crate::session::ready_pattern(&resolved));
+
+    let mut cli_args = vec!["--bg", "--agent", "-m", note.as_str()];
+    cli_args.extend(tokens.iter().map(String::as_str));
+    let mut result = StartSessionResult::from(run_fire_result(&cli_args, cwd.as_deref()));
+    let Some(id) = result.session_id.clone() else {
+        return result;
+    };
+    // Reported by `fire --bg` when it reuses the session this command already has here.
+    result.already_running = result.stderr.contains("already running here");
+
+    let pattern = match explicit {
+        Some(pattern) => Some(pattern),
+        None if !result.already_running => {
+            match ready.as_deref().map(crate::session::wait::parse_pattern) {
+                Some(Ok(pattern)) => Some(pattern),
+                Some(Err(err)) => {
+                    result
+                        .stderr
+                        .push_str(&format!("\n[fire] not waiting for `ready`: {err}"));
+                    None
+                }
+                None => None,
+            }
+        }
+        None => None,
+    };
+    let until = crate::session::wait::Until {
+        pattern,
+        exit: wait_exit == Some(true),
+        idle: None,
+    };
+    let lines = result.already_running.then_some(20);
+    if let Ok(waited) =
+        crate::session::wait::wait(&id, 0, &until, wait_timeout(timeout, DEFAULT_WAIT_SECS))
+    {
+        result.read = Some(ReadResult::from_waited(waited, lines));
+    }
+    result
+}
+
 fn prune_missing_globals() -> GlobalResult {
     match crate::global::prune_directories() {
         Ok(pruned) => GlobalResult {
@@ -1138,7 +1451,7 @@ fn to_json<T: Serialize>(value: &T) -> String {
 
 /// Single line on purpose: some MCP clients only show the first line, or a truncated prefix,
 /// of a server's instructions. The critical rule therefore comes first.
-const INSTRUCTIONS: &str = "Long-running fire commands always use `start_session`, never your own shell. Decide in order: 1) find the command with `search_commands` and pass your working directory as `cwd`; 2) check `list_sessions` and reuse a matching session; 3) if it is `long_running: true` or will not exit on its own, call `start_session` with a short `note`, then `read_session_output`; otherwise call `run_command`. Use `read_session_output`, `send_input`, `signal_session`, `stop_session`, and `forget_session` to manage sessions. Never run `agents: false` commands. If there is no fire config, use `init_project`; use `get_docs` to edit configs. Change global setup only when the user asks.";
+const INSTRUCTIONS: &str = "Long-running fire commands always use `start_session`, never your own shell, and you never poll with sleep loops: the tools wait for you. Decide in order: 1) find the command with `search_commands` and pass your working directory as `cwd`; 2) check `list_sessions` and reuse a matching session; 3) if it is `long_running: true` or will not exit on its own, call `start_session` with a short `note` (it returns once the server is ready); if it is finite, call `run_command`, or for one that outlasts it (a deploy) `start_session` with `wait_exit: true`. To wait on a session use `read_session_output` with `wait_for` (regex) or `wait_exit`, and `since: next_offset` to read only what is new; `send_input` returns the reply (`wait_for` a prompt). Also `signal_session`, `stop_session`, `forget_session`. Never run `agents: false` commands. If there is no fire config, use `init_project`; use `get_docs` to edit configs. Change global setup only when the user asks.";
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for FireMcpServer {
@@ -1192,6 +1505,10 @@ mod tests {
         assert!(position("1) find") < position("2) check `list_sessions`"));
         assert!(position("2) check") < position("3) if it is"));
         assert!(position("3) if it is") < position("`run_command`"));
+        // Waiting is built in: no sleep loops.
+        position("never poll");
+        position("`wait_for`");
+        position("`since: next_offset`");
         position("`stop_session`");
         // One rule for the shell, and no hints meant for the human user.
         assert!(!INSTRUCTIONS.contains("ad hoc"));

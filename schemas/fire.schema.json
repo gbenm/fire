@@ -330,6 +330,10 @@
           "default": false,
           "description": "Marks servers, watchers and workers. Without a terminal (agents' shells, scripts) the command starts as a detached session, prints its id and returns right away instead of blocking; an identical running session is reused. In a terminal it changes nothing. The MCP server exposes it so agents use `start_session`."
         },
+        "ready": {
+          "type": "string",
+          "description": "Regular expression that appears in the command's output once it is up, e.g. `listening on|ready in`. Starting it detached (`fire --bg`, a `long_running` command without a terminal, MCP `start_session`) waits until it appears, so the caller continues once the server is ready; if the program ends first, its last lines and exit code are reported. Waits up to 60 seconds (`FIRE_READY_TIMEOUT`, `0` = don't wait). Lines fire itself prints (`[fire] ...`) never match. Inherited by subcommands."
+        },
         "agents": {
           "type": "boolean",
           "default": true,

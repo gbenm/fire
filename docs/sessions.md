@@ -77,6 +77,33 @@ with `fire --fg <command>` (or set `FIRE_SESSIONS=off` once for the whole script
 Both `session` and `long_running` can be set at the file level, as defaults for every command in
 the file, and on a command group, for everything below it. The closest setting wins.
 
+### Ready when the output says so (`ready`)
+A server that was started is not a server that is up. Give the command a `ready` pattern, a regular
+expression that appears in its output once it is up, and starting it detached waits for it:
+
+```yaml
+commands:
+  web:
+    long_running: true
+    ready: "Local:.*http|ready in"
+    exec: npm run dev
+```
+
+`fire --bg web`, `fire web` without a terminal (it is `long_running`) and the MCP `start_session`
+then return only once the pattern appeared, so the next step (a test, a request) can run right
+away:
+
+- If the program ends before it was ready, its last lines are shown and fire exits with its exit
+  code (1 if it exited 0).
+- If it isn't ready after 60 seconds, fire says so and exits 124; the session keeps running. Set
+  `FIRE_READY_TIMEOUT` to change the seconds, or to `0` to never wait.
+- A session that is already running is reused without waiting.
+- Lines fire itself prints (`[fire] cmd ...`, which repeat the command and so often the expected
+  text) never match.
+
+`ready` is inherited by subcommands, `fire help <command>` shows it, and `fire cli check` rejects an
+invalid regex.
+
 ## Managing sessions
 ```bash
 fire --bg -m "api for auth e2e tests" api dev     # start detached, prints the session id
@@ -89,6 +116,10 @@ fire cli fg api-dev-3f2a                           # attach in your terminal
 fire cli send api-dev-3f2a rs                      # type a line (followed by Enter)
 fire cli send --raw api-dev-3f2a 'q'               # type exact keys, no Enter
 fire cli send --raw api-dev-3f2a '\x03'            # Ctrl+C as a key
+fire cli send --wait-for 'mydb=#' db-1 'select 1;' # type a line and print the reply, up to the prompt
+fire cli wait api-dev-3f2a                         # block until it exits, with its exit code
+fire cli wait --for 'listening' api-dev-3f2a       # ...or until its output matches a regex
+fire cli logs --since 4096 api-dev-3f2a            # only the output after an offset
 fire cli kill api-dev-3f2a HUP                     # send a signal (INT, HUP, USR1, 9, ...)
 fire cli kill api-dev-3f2a                         # stop it: TERM, then KILL after 5s
 ```
@@ -136,6 +167,32 @@ Following reads the session's log file, not the control socket, so it works with
 fire version: sessions in the old pipe layout are followed from `stdout.log` (to stdout) and
 `stderr.log` (to stderr). New output is streamed as the program wrote it (colors included); the
 first lines are clean text, as `fire cli logs` prints them.
+
+### Waiting instead of polling
+Never write `sleep` loops around `fire cli ps` or `fire cli logs`: fire waits for you, and remembers
+where you left off.
+
+- `fire cli wait [--for REGEX] [--idle MS] [--timeout SECS] [--since OFFSET] <id> [lines]` blocks
+  until the program exits, or with `--for` until the regex appears in its output, or with `--idle`
+  until its output has been quiet that long. It prints the output (the last `lines`, default 100,
+  or everything after `--since`) and exits:
+  - `0` when the pattern appeared (or the output went idle),
+  - the program's exit code when it ended (with `--for`, a program that ended without printing it
+    exits with its code, or 1),
+  - `124` when `--timeout` ran out: the session keeps running.
+
+  Without `--timeout` it waits as long as it takes, which suits an agent's background commands: the
+  agent is notified when it returns, instead of polling.
+- Every read ends with `[fire] next: --since <offset>` on stderr: a byte offset into the session's
+  output. `fire cli logs --since <offset> <id>` prints only what came after it, and so does `fire
+  cli wait --since <offset>`. With `--since`, `--for` looks only at that new output; without it, at
+  the whole log, so a pattern printed before you started waiting returns right away. A session that
+  was started again has a new log, so an old offset starts over from its beginning.
+- `fire cli send --wait <id> <text>` types the line and prints the reply: the output until it stays
+  quiet for `--idle` milliseconds (default 500). `--wait-for REGEX` waits for a pattern instead,
+  such as a REPL's prompt, which is the reliable choice for slow answers (`--timeout`, default 30
+  seconds). Exit codes are those of `fire cli wait`.
+- Lines fire itself writes into the output (`[fire] ...`) never match a pattern.
 
 ### Attaching (`fg`)
 `fire cli fg <id>` replays the recent output and then follows it live, in raw mode: every key goes
@@ -188,7 +245,9 @@ fire <command>     # or: fire --bg <command>
 
 ## Agents
 The [MCP server](./mcp.md) exposes all of this: `list_sessions`, `read_session_output`,
-`start_session`, `send_input`, `stop_session`, `signal_session` and `forget_session`. Its instructions
-tell agents to launch long-running processes this way and check existing sessions first. Without
-MCP, agents can use the same `fire cli` commands from a shell, and commands marked `long_running`
-detach by themselves.
+`start_session`, `send_input`, `stop_session`, `signal_session` and `forget_session`, with the same
+waits (`wait_for`, `wait_exit`, `since`/`next_offset`, `ready`) built into the tools. Its
+instructions tell agents to launch long-running processes this way, check existing sessions first
+and never poll. Without MCP, agents can use the same `fire cli` commands from a shell: commands
+marked `long_running` detach by themselves (and wait for `ready`), and `fire cli wait`, `send
+--wait` and `logs --since` replace sleep loops.

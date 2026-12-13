@@ -168,10 +168,13 @@ them:
 fire --bg -m "api for auth tests" api dev     # start one detached
 fire cli ps                                   # running ones; -a/--failed/--stopped/--exited for the rest
 fire cli logs -f <id>                         # follow its output; Ctrl+C stops following, not it
+fire cli wait --for 'listening' <id>          # block until it exits or its output matches (no sleep loops)
+fire cli send --wait-for 'db=#' <id> 'select 1;'  # type a line and print the reply
 fire cli fg <id>
 ```
 Mark servers and watchers with `long_running: true` so they detach on their own when an agent or a
-script runs them without a terminal. Flags like `--bg`, `--fg`, `--dry-run` and `--no-log` go before the command ([global flags](./docs/commands-and-args.md#global-flags)). Details: see [docs/sessions.md](./docs/sessions.md).
+script runs them without a terminal, and give them a `ready` regex so starting them returns once
+they are up. Flags like `--bg`, `--fg`, `--dry-run` and `--no-log` go before the command ([global flags](./docs/commands-and-args.md#global-flags)). Details: see [docs/sessions.md](./docs/sessions.md).
 
 ## Documentation map
 Run `fire cli docs` to list the same documentation embedded in your installed version, then

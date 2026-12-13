@@ -21,15 +21,18 @@ It gives agents three things:
 The server's instructions are a short decision guide, on one line with the critical rule first
 (some clients only show the first line, or a truncated prefix):
 
-1. Long-running commands always go through `start_session`, never the agent's own shell.
+1. Long-running commands always go through `start_session`, never the agent's own shell, and the
+   agent never polls with sleep loops: the tools wait.
 2. Find the command with `search_commands` before writing one.
 3. Check `list_sessions` and reuse what is already running.
 4. Long-running (`long_running: true`, or it doesn't exit on its own): `start_session` with a
-   note, then `read_session_output`. Finite (build, test, lint): `run_command`.
-5. Manage sessions with `read_session_output`, `send_input`, `signal_session`, `stop_session` and
-   `forget_session`; never run `agents: false` commands; if the project has no config, use
-   `init_project`, then use `get_docs` to edit it; change global directories only when the user
-   asks.
+   note; it returns once the server is ready. Finite (build, test, lint): `run_command`, or for one
+   that outlasts it (a deploy), `start_session` with `wait_exit: true`.
+5. Wait on a session with `read_session_output` (`wait_for` a regex, or `wait_exit`) and read only
+   what is new with `since: next_offset`; `send_input` returns the reply (`wait_for` a prompt).
+6. Also `signal_session`, `stop_session` and `forget_session`; never run `agents: false` commands;
+   if the project has no config, use `init_project`, then use `get_docs` to edit it; change global
+   directories only when the user asks.
 
 Tool descriptions say what each tool does and when to use it. Hints meant for you stay here:
 attach to any agent's session with `fire cli fg <id>` (list them with `fire cli ps`), and start
@@ -186,11 +189,14 @@ their implementation is useful as context; run the returned `path`, never a copi
 ### `run_command`
 Runs a finite configured command to completion. Pass `path` exactly as returned by
 `search_commands` (including the leading `fire`) and optional `args` as an array; each argument is
-appended as one unchanged token. Pass the same `cwd` used for discovery so the command resolves
-and runs in that project; without it, Fire uses the MCP server's directory. The command is stopped
-after 60 seconds. Fire runs the command's complete `needs` graph under the same timeout. For longer
-builds or tests, run Fire from your shell; commands intended to keep running must be marked
-`long_running: true` and started with `start_session`.
+appended as one unchanged token. Or pass `command`, the tokens without `fire`
+(`["api", "migrate", "up"]`), the same form `start_session` takes; exactly one of the two. Pass the
+same `cwd` used for discovery so the command resolves and runs in that project; without it, Fire
+uses the MCP server's directory. The command is stopped after `timeout` seconds (default 60, max
+600). Fire runs the command's complete `needs` graph under the same timeout. For anything longer
+(a deploy, a long test run) use `start_session` with `wait_exit: true`, which returns the exit
+code and output when it ends and keeps it running past a timeout; commands intended to keep
+running must be marked `long_running: true` and started with `start_session`.
 
 The structured result contains `exit_code`, separate `stdout` and `stderr`, `timed_out`, and
 `stdout_truncated` / `stderr_truncated`. Each output stream is capped at 64 KiB. `exit_code` is
@@ -207,31 +213,60 @@ agent or by you. Each result contains `id`, `command`, `note` (the short reason 
 `cwd`, `status` (`running`, `exited`, `stopped` when someone stopped it on purpose, `lost`),
 `pid`, `exit_code`, and timestamps.
 
+### Waiting and cursors
+The session tools wait inside the call, so an agent never polls with sleep loops:
+
+- `wait_for`: a regex that must appear in the output (`listening on|error`, a REPL prompt like
+  `mydb=#`). Lines fire itself prints (`[fire] cmd ...`) never match.
+- `wait_exit: true`: until the program exits.
+- `timeout`: most seconds to wait (default 50, below common client limits; max 600).
+- Every result has `waited`, why it returned: `read` (nothing to wait for), `matched`, `exited`,
+  `idle`, `timeout` (it keeps running) or `lost`; plus `status`, `exit_code` and `next_offset`.
+- `next_offset` is a cursor: pass it as `since` to `read_session_output` to get only what was
+  written after it. On `timeout`, call again with `since: next_offset` to keep waiting without
+  reading the same output twice. A session that was started again has a new log, so an old cursor
+  starts over from its beginning.
+
+Output is plain text, stdout and stderr merged (sessions run on a pty), escape sequences removed
+and `\r` progress redraws collapsed; at most the newest 256 KiB of a read (`truncated: true`).
+
 ### `read_session_output`
-Takes an `id` and optional `lines` (default 100). Returns the session plus the last lines of its
-terminal `output` as plain text: stdout and stderr merged (sessions run on a pty), escape
-sequences removed and `\r` progress redraws collapsed.
+Takes an `id` and returns the session plus its `output`: by default the last `lines` (default 100)
+right away. With `since`, only what was written after that offset. With `wait_for` and/or
+`wait_exit` it waits first (see above); `wait_for` looks at the output after `since`, or at the
+whole log without it, so a pattern already printed returns at once.
 
 ### `start_session`
 Takes `command` (the fire path plus arguments as a token array, without `fire`, e.g.
-`["api", "dev"]`), a required short `note`, and an optional `cwd` (project directory, defaulting to
-the server's). Same as `fire --bg -m "<note>" <command...>`, except that it refuses commands
-marked `agents: false`. Returns the session id in `session_id` (and, for compatibility, `stdout`).
-One command in one `cwd` is one session: if it is already running, the tool returns that id and
-replaces its note; if it ended, it starts again under the same id. So a restart is
-`stop_session` followed by `start_session`, and the session list doesn't fill up with copies of
-the same server.
+`["api", "dev"]`) or `path` (+ `args`) as `search_commands` returns it, a required short `note`,
+and an optional `cwd` (project directory, defaulting to the server's). Same as
+`fire --bg -m "<note>" <command...>`, except that it refuses commands marked `agents: false`.
+Returns the session id in `session_id` (and, for compatibility, `stdout`). One command in one `cwd`
+is one session: if it is already running, the tool returns that id with `already_running: true`
+and its last lines, and replaces its note; if it ended, it starts again under the same id. So a
+restart is `stop_session` followed by `start_session`, and the session list doesn't fill up with
+copies of the same server.
 
-The result is MCP structured content (with an output schema), using the same CLI envelope as the
-other management tools and adding `session_id` on success. MCP also includes its JSON text form
-for clients that do not read structured content:
+It waits before returning: until the command's [`ready`](./sessions.md#ready-when-the-output-says-so-ready)
+pattern appears (or your own `wait_for`), or with `wait_exit: true` until the program exits, for a
+finite command that can outlast `run_command` such as a deploy. A session that was already running
+is not waited for unless you pass `wait_for` or `wait_exit`.
+
+The result is MCP structured content (with an output schema), with the session's `status`,
+`exit_code`, `waited`, its `output` since it started and `next_offset` (see
+[Waiting and cursors](#waiting-and-cursors)). MCP also includes its JSON text form for clients that
+do not read structured content:
 
 ```json
 {
   "ok": true,
   "session_id": "api-dev-a1b2c3",
   "stdout": "api-dev-a1b2c3",
-  "stderr": ""
+  "stderr": "[fire] started `fire api dev` as session api-dev-a1b2c3 ...",
+  "status": "running",
+  "waited": "matched",
+  "output": "> vite\n  Local: http://localhost:5173/\n",
+  "next_offset": 412
 }
 ```
 
@@ -240,6 +275,11 @@ Takes `id` and `text`, and types the text followed by Enter into the session's t
 (`fire cli send`). With `raw: true`, sends `text` as exact keys without Enter, interpreting `\r`,
 `\n`, `\t`, `\e`, `\\` and `\xHH`: e.g. `q`, `\x03` (Ctrl+C) or `\e[A` (up arrow)
 (`fire cli send --raw`).
+
+It returns the reply: `output` holds what was written after the input (its echo included), once
+`wait_for` matched (the reliable choice: a REPL's prompt such as `mydb=#`), or else once the output
+stayed quiet for `idle_ms` (default 500), bounded by `timeout`. With `wait: false` it returns right
+after typing. The result is `{ ok, error, status, waited, output, next_offset }`.
 
 ### `stop_session`
 Takes `id` and stops that running session gracefully (`TERM`, then `KILL` after 5s if needed). Its
@@ -255,8 +295,8 @@ the running session's foreground process group, as a keyboard signal would be. `
 Takes `id` and removes the saved record of an exited, stopped, or lost session. It refuses to
 remove a running session; stop it first with `stop_session` if that is the intent.
 
-Management tools return `{ ok, stdout, stderr }` as MCP structured content. `start_session` also
-returns `session_id` on success.
+`stop_session`, `signal_session` and `forget_session` return `{ ok, stdout, stderr }` as MCP
+structured content.
 
 ### Global directories
 The MCP counterpart of [`fire cli global`](./overview.md#global-directories), with the same semantics.

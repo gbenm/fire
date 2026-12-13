@@ -7,6 +7,31 @@ reconstructed from the git history.
 ## [Unreleased]
 
 ### Added
+- Waiting is built in, so neither you nor an agent writes sleep loops around sessions:
+  `fire cli wait <id>` blocks until the program exits (with its exit code) or, with `--for REGEX`,
+  until its output matches (`--idle MS`, `--timeout SECS`: 124 and it keeps running);
+  `fire cli send --wait` / `--wait-for REGEX` prints the reply to what you typed (a REPL's answer
+  up to its prompt); every read ends with `[fire] next: --since N`, and `fire cli logs --since N`
+  / `fire cli wait --since N` print only what came after it. Lines fire itself writes (`[fire] cmd
+  ...`) never match.
+- `ready: <regex>` on a command: `fire --bg`, a `long_running` command started without a terminal
+  and MCP `start_session` return once its output matches, i.e. once the server is up. If it ends
+  first, its last lines and exit code are reported; after 60 seconds (`FIRE_READY_TIMEOUT`, `0` =
+  don't wait) fire exits 124 and leaves it running. `fire cli check` rejects an invalid pattern.
+- MCP: `read_session_output` takes `since`, `wait_for`, `wait_exit` and `timeout`, and returns
+  `waited`, `exit_code` and `next_offset`; `send_input` returns the reply (`wait_for` a prompt, or
+  `idle_ms` of quiet output); `start_session` waits for `ready` (or `wait_for`, or with
+  `wait_exit: true` until a finite command such as a deploy exits) and returns the output so far.
+  `run_command` takes a `timeout` (default 60, max 600 seconds). The server's instructions tell
+  agents not to poll.
+- MCP: `run_command` and `start_session` accept the same two command forms, `path` (+ `args`) as
+  `search_commands` returns it, or `command` tokens.
+
+### Changed
+- MCP `send_input` waits for the reply and returns `{ ok, error, status, waited, output,
+  next_offset }` instead of `{ ok, stdout, stderr }`; pass `wait: false` to return right after
+  typing.
+- The hints `fire --bg` and detached `long_running` starts print point to `fire cli wait`.
 - The config schema is listed in SchemaStore: editors that use it validate and complete
   `fire.yml`, `fire.yaml`, `*.fire.yml` and `*.fire.yaml` without the `$schema` comment.
 

@@ -35,10 +35,12 @@ shell configuration file that it cannot read as UTF-8.
   so nothing is offered there.
 - Session commands complete their arguments, each with a description
   (`running · fire api dev · "auth tests" · 12m`):
-  - `fire cli fg <TAB>` and `fire cli send <TAB>`: running sessions (`send` also offers `--raw`).
-  - `fire cli kill <TAB>` and `fire cli logs <TAB>`: every session, running ones first, then
-    ended ones by most recent. Sessions started in the current directory lead each part. `logs`
-    also offers `-f`/`--follow`.
+  - `fire cli fg <TAB>` and `fire cli send <TAB>`: running sessions (`send` also offers `--raw`,
+    `--wait`, `--wait-for`, `--idle` and `--timeout`).
+  - `fire cli kill <TAB>`, `fire cli logs <TAB>` and `fire cli wait <TAB>`: every session, running
+    ones first, then ended ones by most recent. Sessions started in the current directory lead each
+    part. `logs` also offers `-f`/`--follow` and `--since`; `wait` offers `--for`, `--timeout`,
+    `--idle` and `--since`. Nothing is offered for a flag's value.
   - `fire cli kill <id> <TAB>`: signal names (`INT`, `TERM`, `HUP`, `KILL`...), only when the
     session is running.
 - zsh and fish keep fire's order instead of sorting. Bash always sorts the values. Nushell applies

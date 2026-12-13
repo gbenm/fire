@@ -106,6 +106,11 @@ pub(crate) fn print_command_help(command_path: &[String], command: &CommandEntry
                 "Long-running: starts detached when run without a terminal (long_running: true)"
             );
         }
+        if let Some(ready) = spec.ready.as_deref().filter(|ready| !ready.is_empty()) {
+            println!(
+                "Ready: once its output matches /{ready}/ (starting it detached waits for it)"
+            );
+        }
         if spec.session == Some(false) {
             println!("Sessions: off, always runs directly (session: false)");
         }

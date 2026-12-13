@@ -54,7 +54,8 @@ impl Project {
             .env_remove("FIRE_LOG_COMMANDS")
             .env_remove("FIRE_SESSION")
             .env_remove("FIRE_SESSIONS")
-            .env_remove("FIRE_SESSION_NOTE");
+            .env_remove("FIRE_SESSION_NOTE")
+            .env_remove("FIRE_READY_TIMEOUT");
         command.env_remove("FIRE_SKIP_NEEDS");
         command
     }

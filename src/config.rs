@@ -119,6 +119,10 @@ pub(crate) struct CommandSpec {
     /// command starts as a detached session instead of blocking the caller.
     #[serde(default)]
     pub(crate) long_running: Option<bool>,
+    /// Regex that shows up in the output once the command is up (e.g. a server listening):
+    /// starting it detached waits for it. Inherited by subcommands.
+    #[serde(default)]
+    pub(crate) ready: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Clone, Default)]

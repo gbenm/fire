@@ -531,11 +531,13 @@ commands:
         .iter()
         .find(|tool| tool["name"] == "run_command")
         .expect("run_command tool");
-    assert!(run["inputSchema"]["required"]
-        .as_array()
-        .expect("required fields")
-        .iter()
-        .any(|field| field == "path"));
+    // `path` (+ `args`) or `command`: neither is required on its own.
+    for field in ["path", "args", "command", "cwd", "timeout"] {
+        assert!(
+            run["inputSchema"]["properties"].get(field).is_some(),
+            "missing input field `{field}`"
+        );
+    }
     for field in [
         "exit_code",
         "stdout",
@@ -766,4 +768,98 @@ fn global_tools_manage_the_registry_like_the_cli() {
     assert_eq!(pruned["structuredContent"]["pruned"], json!([old_str]));
     let listing = mcp.call("list_global", json!({}));
     assert_eq!(listing["structuredContent"]["directories"], json!([]));
+}
+
+#[test]
+fn session_tools_wait_instead_of_making_agents_poll() {
+    let mut project = Project::new(
+        "mcp-wait",
+        r#"
+commands:
+  srv:
+    long_running: true
+    ready: "listening on \\d+"
+    exec: sh -c 'echo booting; sleep 1; echo "listening on 3000"; while read l; do echo "got:$l"; echo "db=#"; done'
+  deploy:
+    exec: sh -c 'echo step1; sleep 1; echo step2; exit 3'
+  quick:
+    exec: echo quick
+"#,
+    );
+    let mut mcp = McpClient::start(&project);
+
+    // Starting a server returns once its `ready` pattern appeared, with the output so far.
+    let started = mcp.call(
+        "start_session",
+        json!({ "path": "fire srv", "note": "wait test" }),
+    );
+    let started = &started["structuredContent"];
+    assert_eq!(started["ok"], true, "{started}");
+    assert_eq!(started["waited"], "matched", "{started}");
+    assert_eq!(started["status"], "running");
+    assert!(started["output"]
+        .as_str()
+        .unwrap()
+        .contains("listening on 3000"));
+    let id = started["session_id"].as_str().unwrap().to_string();
+    project.session = Some(id.clone());
+
+    // Reused when it is already running, without waiting again.
+    let again = mcp.call(
+        "start_session",
+        json!({ "command": ["srv"], "note": "wait test" }),
+    );
+    assert_eq!(again["structuredContent"]["already_running"], true);
+    assert_eq!(again["structuredContent"]["waited"], "read");
+
+    // send_input returns the reply, up to the prompt.
+    let reply = mcp.call(
+        "send_input",
+        json!({ "id": id, "text": "select 1", "wait_for": "db=#" }),
+    );
+    let reply = &reply["structuredContent"];
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["waited"], "matched");
+    let output = reply["output"].as_str().unwrap();
+    assert!(output.contains("got:select 1"), "{output}");
+    assert!(!output.contains("booting"), "{output}");
+    let offset = reply["next_offset"].as_u64().unwrap();
+
+    // Reading from the cursor: nothing new yet; then a bounded wait times out.
+    let read = text_json(&mcp.call(
+        "read_session_output",
+        json!({ "id": id, "since": offset, "wait_for": "never", "timeout": 0.3 }),
+    ));
+    assert_eq!(read["waited"], "timeout", "{read}");
+    assert_eq!(read["output"], "");
+    assert_eq!(read["next_offset"], offset);
+
+    mcp.call("stop_session", json!({ "id": id }));
+    project.session = None;
+
+    // A finite command that may outlast run_command: start_session waits until it exits.
+    let deploy = mcp.call(
+        "start_session",
+        json!({ "command": ["deploy"], "note": "deploy", "wait_exit": true }),
+    );
+    let deploy = &deploy["structuredContent"];
+    assert_eq!(deploy["waited"], "exited", "{deploy}");
+    assert_eq!(deploy["exit_code"], 3);
+    assert!(deploy["output"].as_str().unwrap().contains("step2"));
+
+    // run_command takes the same `command` form, and a timeout.
+    let quick = mcp.call("run_command", json!({ "command": ["quick"], "timeout": 5 }));
+    assert_eq!(quick["structuredContent"]["exit_code"], 0, "{quick}");
+    assert!(quick["structuredContent"]["stdout"]
+        .as_str()
+        .unwrap()
+        .contains("quick"));
+    let both = mcp.call(
+        "run_command",
+        json!({ "command": ["quick"], "path": "fire quick" }),
+    );
+    assert!(both["structuredContent"]["stderr"]
+        .as_str()
+        .unwrap()
+        .contains("exactly one"));
 }

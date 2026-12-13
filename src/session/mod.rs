@@ -21,6 +21,7 @@ mod follow;
 mod proto;
 mod pty;
 mod supervisor;
+pub(crate) mod wait;
 
 use std::{
     ffi::OsStr,
@@ -152,8 +153,12 @@ pub(crate) fn handle(args: &[String]) {
         Some("bg") => start(&rest[1..]),
         Some("ps") => print_sessions(&rest[1..]),
         Some("logs") => {
-            let follow = rest[1..].iter().any(|arg| arg == "-f" || arg == "--follow");
-            let args: Vec<&String> = rest[1..]
+            let (flags, rest) = wait::parse_flags(&rest[1..]);
+            if flags.pattern.is_some() || flags.idle.is_some() || flags.timeout.is_some() {
+                fail("logs only takes --since; to wait use: fire cli wait")
+            }
+            let follow = rest.iter().any(|arg| arg == "-f" || arg == "--follow");
+            let args: Vec<&String> = rest
                 .iter()
                 .filter(|arg| *arg != "-f" && *arg != "--follow")
                 .collect();
@@ -165,8 +170,18 @@ pub(crate) fn handle(args: &[String]) {
                         .parse()
                         .unwrap_or_else(|_| fail("lines must be a number")),
                 ),
-                _ => fail("Usage: fire cli logs [-f|--follow] <id> [lines]"),
+                _ => fail("Usage: fire cli logs [-f|--follow] [--since OFFSET] <id> [lines]"),
             };
+            if let Some(since) = flags.since {
+                if follow {
+                    fail("--since and --follow don't go together")
+                }
+                let read = wait::wait(id, since, &wait::Until::default(), Duration::ZERO)
+                    .unwrap_or_else(|err| fail(&err));
+                print!("{}", read.output);
+                wait::report(id, &read, false);
+                return;
+            }
             if follow {
                 follow::follow(id, follow::Start::Tail(lines), true);
             }
@@ -181,19 +196,8 @@ pub(crate) fn handle(args: &[String]) {
             [id, signal] => send_signal(id, signal),
             _ => fail("Usage: fire cli kill <id> [SIGNAL]"),
         },
-        Some("send") => match &rest[1..] {
-            [flag, id, text @ ..] if flag == "--raw" && !text.is_empty() => {
-                send_input(id, unescape(&text.join(" ")))
-            }
-            [id, text @ ..] if !text.is_empty() => {
-                // Enter on a terminal is CR; the line discipline turns it into a newline for
-                // programs reading lines.
-                let mut bytes = text.join(" ").into_bytes();
-                bytes.push(b'\r');
-                send_input(id, bytes)
-            }
-            _ => fail("Usage: fire cli send [--raw] <id> <text...>"),
-        },
+        Some("send") => send_cli(&rest[1..]),
+        Some("wait") => wait::wait_cli(&rest[1..]),
         Some("__supervise") => match &rest[1..] {
             [id] => supervisor::supervise(id, pty::DEFAULT_ROWS, pty::DEFAULT_COLS),
             [id, rows, cols] => supervisor::supervise(
@@ -317,7 +321,7 @@ pub(crate) fn start_detached(
                     follow::follow(&id, follow::Start::Tail(50), false);
                 }
                 eprintln!(
-                    "[fire] logs: fire cli logs {id} (-f follows) | attach: fire cli fg {id} | stop: fire cli kill {id}"
+                    "[fire] logs: fire cli logs {id} (-f follows) | wait: fire cli wait [--for REGEX] {id} | attach: fire cli fg {id} | stop: fire cli kill {id}"
                 );
                 return;
             }
@@ -335,6 +339,7 @@ pub(crate) fn start_detached(
                 follow::follow(&id, follow::Start::Beginning, false);
             }
             print_started(&id, command, restarted);
+            exit_unless_ready(&id, &resolved);
         }
         _ => fail(&format!(
             "Unknown or non-runnable command: fire {}",
@@ -351,7 +356,7 @@ fn print_started(id: &str, command: &[String], restarted: bool) {
         command.join(" ")
     );
     eprintln!(
-        "[fire] logs: fire cli logs {id} (-f follows) | attach: fire cli fg {id} | stop: fire cli kill {id}"
+        "[fire] logs: fire cli logs {id} (-f follows) | wait: fire cli wait [--for REGEX] {id} | attach: fire cli fg {id} | stop: fire cli kill {id}"
     );
 }
 
@@ -593,6 +598,7 @@ pub(crate) fn run_in_session_if_enabled(
                         command_args.join(" ")
                     );
                     print_detached_hints(&id);
+                    exit_unless_ready(&id, resolved);
                     process::exit(0);
                 }
                 Err(err) => eprintln!("[fire] {err}; running it directly"),
@@ -605,7 +611,77 @@ fn print_detached_hints(id: &str) {
     eprintln!(
         "[fire] output: fire cli logs {id} (MCP: read_session_output) | attach: fire cli fg {id} | stop: fire cli kill {id}"
     );
-    eprintln!("[fire] to block until it exits instead, run it with: fire --fg <command>");
+    eprintln!(
+        "[fire] wait for it (no sleep loops): fire cli wait [--for REGEX] {id} | or block until it exits: fire --fg <command>"
+    );
+}
+
+/// The `ready` pattern of a command (the nearest one up its chain).
+pub(crate) fn ready_pattern(resolved: &ResolvedCommand<'_>) -> Option<String> {
+    resolved
+        .command_chain
+        .iter()
+        .rev()
+        .find_map(|entry| entry.spec().and_then(|spec| spec.ready.clone()))
+        .filter(|pattern| !pattern.is_empty())
+}
+
+const DEFAULT_READY_TIMEOUT_SECS: f64 = 60.0;
+
+/// How long a detached start waits for `ready`: `FIRE_READY_TIMEOUT` seconds (`0` doesn't wait).
+pub(crate) fn ready_timeout() -> Duration {
+    std::env::var("FIRE_READY_TIMEOUT")
+        .ok()
+        .and_then(|value| value.trim().parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .map(Duration::from_secs_f64)
+        .unwrap_or(Duration::from_secs_f64(DEFAULT_READY_TIMEOUT_SECS))
+}
+
+/// After starting session `id` detached: when its command has a `ready` pattern, waits until it
+/// appears, so the caller gets control back once the server is up. Exits with the program's code
+/// if it ends first (showing its last lines), or 124 if it isn't ready in time (it keeps running).
+fn exit_unless_ready(id: &str, resolved: &ResolvedCommand<'_>) {
+    let Some(pattern) = ready_pattern(resolved) else {
+        return;
+    };
+    let timeout = ready_timeout();
+    if timeout.is_zero() {
+        return;
+    }
+    let regex = match wait::parse_pattern(&pattern) {
+        Ok(regex) => regex,
+        Err(err) => {
+            eprintln!("[fire] not waiting for it to be ready: `ready` has an {err}");
+            return;
+        }
+    };
+    eprintln!("[fire] waiting until {id} is ready (/{pattern}/)...");
+    let until = wait::Until {
+        pattern: Some(regex),
+        ..wait::Until::default()
+    };
+    let waited = wait::wait(id, 0, &until, timeout).unwrap_or_else(|err| fail(&err));
+    match waited.reason {
+        wait::Reason::Matched => eprintln!("[fire] {id} is ready"),
+        wait::Reason::Timeout => {
+            eprintln!(
+                "[fire] {id} is not ready after {}s; it keeps running. Wait longer: fire cli wait --for '{pattern}' {id}",
+                timeout.as_secs_f64()
+            );
+            process::exit(wait::TIMEOUT_EXIT);
+        }
+        _ => {
+            eprint!("{}", wait::last_lines(&waited.output, 20));
+            let code = waited
+                .session
+                .exit_code
+                .filter(|code| *code != 0)
+                .unwrap_or(1);
+            eprintln!("[fire] {id} ended before it was ready (exit code {code})");
+            process::exit(code);
+        }
+    }
 }
 
 // ---------------------------------------------------------------- list / logs
@@ -1094,6 +1170,70 @@ fn send_input(id: &str, bytes: Vec<u8>) {
         fail(&format!("Failed to write to {id}: {err}"));
     }
 }
+
+const SEND_USAGE: &str = "Usage: fire cli send [--raw] [--wait | --wait-for REGEX] [--idle MS] [--timeout SECS] <id> <text...>";
+
+/// `fire cli send`: types into a session. With `--wait` (output quiet for `--idle`, 500 ms by
+/// default) or `--wait-for REGEX`, prints what the program answered.
+fn send_cli(args: &[String]) {
+    let (flags, rest) = wait::parse_flags(args);
+    let mut raw = false;
+    let mut wait_reply = flags.pattern.is_some();
+    let mut words = rest.iter().peekable();
+    while let Some(flag) = words.peek().map(|word| word.as_str()) {
+        match flag {
+            "--raw" => raw = true,
+            "--wait" => wait_reply = true,
+            _ => break,
+        }
+        words.next();
+    }
+    let (Some(id), text) = (words.next(), words.cloned().collect::<Vec<_>>()) else {
+        fail(SEND_USAGE)
+    };
+    if text.is_empty() {
+        fail(SEND_USAGE)
+    }
+    let bytes = if raw {
+        unescape(&text.join(" "))
+    } else {
+        // Enter on a terminal is CR; the line discipline turns it into a newline for programs
+        // reading lines.
+        let mut bytes = text.join(" ").into_bytes();
+        bytes.push(b'\r');
+        bytes
+    };
+    let since = wait::log_end(id);
+    send_input(id, bytes);
+    if !wait_reply {
+        return;
+    }
+    let until = wait::Until {
+        idle: flags.idle.or_else(|| {
+            flags
+                .pattern
+                .is_none()
+                .then_some(Duration::from_millis(DEFAULT_REPLY_IDLE_MS))
+        }),
+        pattern: flags.pattern,
+        exit: false,
+    };
+    let reply = wait::wait(
+        id,
+        since.unwrap_or(0),
+        &until,
+        flags.timeout.unwrap_or(Duration::from_secs(30)),
+    )
+    .unwrap_or_else(|err| fail(&err));
+    print!("{}", reply.output);
+    let code = wait::report(id, &reply, until.pattern.is_some());
+    if code != 0 {
+        process::exit(code);
+    }
+}
+
+/// How long the output must stay quiet for a reply to count as complete, by default.
+pub(crate) const DEFAULT_REPLY_IDLE_MS: u64 = 500;
 
 /// Escapes for `send --raw`: `\r` (Enter), `\n`, `\t`, `\e` (Esc), `\\`, and `\xHH` for any
 /// byte, e.g. `\x03` for Ctrl+C.

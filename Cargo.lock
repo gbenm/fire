@@ -288,6 +288,7 @@ dependencies = [
  "dotenvy",
  "jsonschema",
  "libc",
+ "regex",
  "rmcp",
  "serde",
  "serde_json",

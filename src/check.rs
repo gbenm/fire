@@ -545,6 +545,23 @@ fn validate_command(
         });
     }
 
+    if let Some(ready) = chain
+        .last()
+        .and_then(|entry| entry.spec())
+        .and_then(|spec| spec.ready.as_deref())
+    {
+        if let Err(err) = crate::session::wait::parse_pattern(ready) {
+            diagnostics.push(Diagnostic {
+                file: file.config_path.clone(),
+                line: line_for_command_field(source, path, "ready"),
+                severity: Severity::Error,
+                message: format!("Command `{label}` has an invalid `ready` pattern: {err}"),
+                hint: "`ready` is a regular expression matched against the command's output, e.g. `listening on|ready in`."
+                    .to_string(),
+            });
+        }
+    }
+
     validate_effective_command(file, path, chain, source, &label, diagnostics);
 }
 
