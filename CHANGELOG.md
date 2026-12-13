@@ -6,6 +6,8 @@ reconstructed from the git history.
 
 ## [Unreleased]
 
+## [3.5.1] - 2026-12-13
+
 ### Changed
 
 - MCP instructions: when a project has a fire config but no command fits the task (a deploy, a
@@ -367,7 +369,8 @@ Version bump only.
 - First release: commands from YAML, namespaces and groups, global install, `include`, `init`,
   `runner` / `fallback_runner` / `check`, `before`, placeholders and macros, completion.
 
-[Unreleased]: https://github.com/gbenm/fire/compare/v3.5.0...HEAD
+[Unreleased]: https://github.com/gbenm/fire/compare/v3.5.1...HEAD
+[3.5.1]: https://github.com/gbenm/fire/compare/v3.5.0...v3.5.1
 [3.5.0]: https://github.com/gbenm/fire/compare/v3.4.0...v3.5.0
 [3.4.0]: https://github.com/gbenm/fire/compare/v3.3.2...v3.4.0
 [3.3.2]: https://github.com/gbenm/fire/compare/v3.3.1...v3.3.2
