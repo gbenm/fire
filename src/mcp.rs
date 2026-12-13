@@ -280,6 +280,9 @@ struct RunCommandRequest {
     /// Seconds before the command is stopped (default 60, max 600). For anything longer, use
     /// `start_session` with `wait_exit: true`.
     timeout: Option<f64>,
+    /// Extra environment variables for the command, e.g. `{"VERSION": "1.4.0"}`, read by the
+    /// command as `$VERSION`. Values are passed as is.
+    env: Option<std::collections::BTreeMap<String, String>>,
 }
 
 /// The two ways a tool takes a command: `path` (+ `args`) as `search_commands` returns it, or
@@ -308,6 +311,8 @@ fn command_tokens(
 }
 
 const DEFAULT_WAIT_SECS: f64 = 50.0;
+/// Trailing lines of output a session tool returns unless asked for more.
+const DEFAULT_LINES: usize = 100;
 const MAX_WAIT_SECS: f64 = 600.0;
 
 fn wait_timeout(timeout: Option<f64>, default: f64) -> Duration {
@@ -327,6 +332,12 @@ fn optional_pattern(pattern: Option<&str>) -> Result<Option<regex::Regex>, Strin
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct CheckConfigRequest {
+    /// Project directory whose config files to check. Defaults to the server's cwd.
+    cwd: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 struct ListSessionsRequest {
     /// Project directory to select. Relative paths resolve from the MCP server's directory.
     cwd: Option<String>,
@@ -338,7 +349,8 @@ struct ListSessionsRequest {
 struct SessionOutputRequest {
     /// Session id, as returned by `list_sessions`.
     id: String,
-    /// How many trailing lines of output to return when `since` is omitted (default 100).
+    /// Most trailing lines of output to return (default 100), also with `since`: earlier ones are
+    /// cut and `truncated` is set.
     lines: Option<usize>,
     /// `next_offset` from an earlier result: return only the output written after it.
     since: Option<u64>,
@@ -347,6 +359,9 @@ struct SessionOutputRequest {
     wait_for: Option<String>,
     /// Wait until the program exits, e.g. a deploy or a test run started as a session.
     wait_exit: Option<bool>,
+    /// Stop waiting early, with `waited: failed`, once this regex appears in the output (e.g.
+    /// `rollback|failed`). Defaults to the command's configured `fail` pattern, if any.
+    fail_for: Option<String>,
     /// Most seconds to wait (default 50, max 600). On timeout `waited` is `timeout`: call again
     /// with `since: next_offset` to keep waiting.
     timeout: Option<f64>,
@@ -372,9 +387,19 @@ struct StartSessionRequest {
     wait_for: Option<String>,
     /// Wait until the program exits, e.g. a deploy: the result then has its `exit_code`.
     wait_exit: Option<bool>,
+    /// Stop waiting early, with `waited: failed`, once this regex appears in the output (e.g.
+    /// `rollback|failed`). Defaults to the command's configured `fail` pattern, if any.
+    fail_for: Option<String>,
     /// Most seconds to wait (default 50, max 600). On timeout it keeps running: continue with
     /// `read_session_output` and `since: next_offset`.
     timeout: Option<f64>,
+    /// Most trailing lines of output to return (default 100); earlier ones are cut and
+    /// `truncated` is set. Read them with `read_session_output` and a larger `lines`.
+    lines: Option<usize>,
+    /// Extra environment variables for the command, e.g. `{"VERSION": "1.4.0"}`, read by the
+    /// command as `$VERSION`. Values are passed as is; a
+    /// session reused while running keeps its own.
+    env: Option<std::collections::BTreeMap<String, String>>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -388,6 +413,12 @@ struct RestartSessionRequest {
     wait_for: Option<String>,
     /// Most seconds to wait (default 50, max 600).
     timeout: Option<f64>,
+    /// Stop waiting early, with `waited: failed`, once this regex appears in the output (e.g.
+    /// `rollback|failed`). Defaults to the command's configured `fail` pattern, if any.
+    fail_for: Option<String>,
+    /// Most trailing lines of output to return (default 100); earlier ones are cut and
+    /// `truncated` is set. Read them with `read_session_output` and a larger `lines`.
+    lines: Option<usize>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -584,11 +615,12 @@ struct ReadResult {
     status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     exit_code: Option<i32>,
-    /// Why it returned: `read` (no wait asked), `matched`, `exited`, `idle`, `timeout`, `lost`.
+    /// Why it returned: `read` (no wait asked), `matched`, `failed` (the `fail` pattern
+    /// appeared), `exited`, `idle`, `timeout`, `lost`.
     waited: crate::session::wait::Reason,
     /// Plain-text terminal output (stdout and stderr merged, escape sequences removed).
     output: String,
-    /// More output was written than fits: `output` holds the newest part.
+    /// More output was written than returned: `output` holds the newest part.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     truncated: bool,
     /// Pass as `since` to `read_session_output` to get only what comes after.
@@ -596,17 +628,17 @@ struct ReadResult {
 }
 
 impl ReadResult {
+    /// Keeps the last `lines` lines (default [`DEFAULT_LINES`]) of what was read.
     fn from_waited(waited: crate::session::wait::Waited, lines: Option<usize>) -> Self {
-        let output = match lines {
-            Some(lines) => crate::session::wait::last_lines(&waited.output, lines),
-            None => waited.output,
-        };
+        let lines = lines.unwrap_or(DEFAULT_LINES);
+        let cut = waited.output.lines().count() > lines;
+        let output = crate::session::wait::last_lines(&waited.output, lines);
         Self {
             status: waited.session.status(),
             exit_code: waited.session.exit_code,
             waited: waited.reason,
             output,
-            truncated: waited.truncated,
+            truncated: waited.truncated || cut,
             next_offset: waited.next_offset,
         }
     }
@@ -683,13 +715,22 @@ fn run_fire_cli(args: &[&str], cwd: Option<&str>) -> CliResult {
 }
 
 fn run_fire_result(args: &[&str], cwd: Option<&str>) -> CliResult {
+    run_fire_with_env(args, cwd, None)
+}
+
+fn run_fire_with_env(
+    args: &[&str],
+    cwd: Option<&str>,
+    env: Option<&std::collections::BTreeMap<String, String>>,
+) -> CliResult {
     let exe = std::env::current_exe().unwrap_or_else(|_| "fire".into());
     let mut command = std::process::Command::new(exe);
     // The MCP tools wait for `ready` themselves, so they can return the output with it.
     command
         .args(args)
         .stdin(std::process::Stdio::null())
-        .env("FIRE_READY_TIMEOUT", "0");
+        .env("FIRE_READY_TIMEOUT", "0")
+        .envs(env.into_iter().flatten());
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
@@ -726,13 +767,17 @@ fn find_command_node<'a>(context: &'a CommandContext, path: &str) -> Option<&'a 
 fn run_command_process(
     command_args: &[String],
     cwd: Option<&std::path::Path>,
+    env: Option<&std::collections::BTreeMap<String, String>>,
     timeout: Duration,
 ) -> RunCommandResult {
     let exe = std::env::current_exe().unwrap_or_else(|_| "fire".into());
     let mut command = Command::new(exe);
     // `--fg` also exports sessions=off to nested fire calls, so a supposedly finite command
     // cannot leak a detached session if its config changes after the policy check.
-    command.args(["--agent", "--fg"]).args(command_args);
+    command
+        .args(["--agent", "--fg"])
+        .args(command_args)
+        .envs(env.into_iter().flatten());
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
@@ -1011,7 +1056,21 @@ impl FireMcpServer {
     }
 
     #[tool(
-        description = "Run a finite configured command to completion and return its exit code and separate stdout/stderr (capped at 64 KiB each). Pass the exact `path` from `search_commands` with optional `args` as separate unchanged tokens, or `command` as tokens without `fire`, plus the same `cwd` used for discovery (defaults to the server's directory). Stopped after `timeout` seconds (default 60, max 600); for longer ones (deploys, long test runs) use `start_session` with `wait_exit: true`. Long-running commands are refused with a hint to use `start_session`; commands marked `agents: false` are also refused."
+        description = "Validate the fire config files that apply in `cwd` (same as `fire cli check`), e.g. right after editing a `.fire.yaml`: unknown or misplaced keys, wrong types, invalid `ready`/`fail` regexes, broken references. Returns `ok` and `diagnostics` (`file`, `line`, `severity`, `message`, `hint`); fix every `error` before running the command. Read-only."
+    )]
+    fn check_config(
+        &self,
+        Parameters(CheckConfigRequest { cwd }): Parameters<CheckConfigRequest>,
+    ) -> String {
+        let cwd = requested_cwd(cwd.as_deref());
+        let result = run_fire_cli(&["check", "--format", "json"], cwd.to_str());
+        let diagnostics = serde_json::from_str::<serde_json::Value>(&result.stdout)
+            .unwrap_or_else(|_| serde_json::Value::String(result.stderr.clone()));
+        to_json(&serde_json::json!({ "ok": result.ok, "diagnostics": diagnostics }))
+    }
+
+    #[tool(
+        description = "Run a finite configured command to completion and return its exit code and separate stdout/stderr (capped at 64 KiB each). Pass the exact `path` from `search_commands` with optional `args` as separate unchanged tokens, or `command` as tokens without `fire`, plus the same `cwd` used for discovery (defaults to the server's directory). Stopped after `timeout` seconds (default 60, max 600); for longer ones (deploys, long test runs) use `start_session` with `wait_exit: true`. `env` sets extra environment variables (e.g. a version to deploy). Long-running commands are refused with a hint to use `start_session`; commands marked `agents: false` are also refused."
     )]
     async fn run_command(
         &self,
@@ -1021,9 +1080,10 @@ impl FireMcpServer {
             command,
             cwd,
             timeout,
+            env,
         }): Parameters<RunCommandRequest>,
     ) -> Json<RunCommandResult> {
-        blocking(move || run_command_blocking(path, args, command, cwd, timeout)).await
+        blocking(move || run_command_blocking(path, args, command, cwd, timeout, env)).await
     }
 
     #[tool(
@@ -1054,7 +1114,7 @@ impl FireMcpServer {
     }
 
     #[tool(
-        description = "Read a session's terminal output (stdout and stderr merged, colors and progress redraws cleaned up) and its status, waiting first if asked, so you never poll with sleep loops. By default it returns the last `lines` lines right away. `since: next_offset` (from any earlier result) returns only what was written after it. `wait_for` (regex) waits until it appears; `wait_exit: true` waits until the program exits (a deploy, a test run). Waits are bounded by `timeout` seconds (default 50, max 600); `waited` says why it returned (`matched`, `exited`, `timeout`...), and on `timeout` the session keeps running: call again with `since: next_offset`."
+        description = "Read a session's terminal output (stdout and stderr merged, colors and progress redraws cleaned up) and its status, waiting first if asked, so you never poll with sleep loops. By default it returns right away. `since: next_offset` (from any earlier result) reads only what was written after it; either way at most the last `lines` lines (default 100) come back, with `truncated` set when earlier ones were cut. `wait_for` (regex) waits until it appears; `wait_exit: true` waits until the program exits (a deploy, a test run); `fail_for` (regex, default the command's `fail` pattern) ends a wait early as `failed`. Waits are bounded by `timeout` seconds (default 50, max 600); `waited` says why it returned (`matched`, `failed`, `exited`, `timeout`...). On `timeout`, or if the call is cut off (the connection closed), the session keeps running: call again with `since: next_offset`, or the same `since` as before."
     )]
     async fn read_session_output(
         &self,
@@ -1064,7 +1124,7 @@ impl FireMcpServer {
     }
 
     #[tool(
-        description = "Start a configured `fire` command detached, in a managed session. ALWAYS use this for long-running processes (dev servers, watchers, workers, tunnels, log tails) and for finite ones that may outlast `run_command` (deploys), instead of backgrounding them in your own shell: the process survives your shell, and you, other agents and the user can list it, read its output, send input/signals, or stop it. Pass `command` tokens (without `fire`) or `path` (+ `args`) from `search_commands`. One command in one cwd is one session: if it is already running, this returns its id (`already_running: true`) and replaces its note instead of starting a duplicate; if it ended, it starts again under the same id. It waits before returning: until the command's configured `ready` pattern (or your `wait_for` regex) appears, or with `wait_exit: true` until it exits (then `exit_code` is set), bounded by `timeout` seconds (default 50, max 600). The result has `session_id`, `status`, `waited`, the output so far and `next_offset` for `read_session_output`. Fails for commands the user reserved for humans (`agents: false`)."
+        description = "Start a configured `fire` command detached, in a managed session. ALWAYS use this for long-running processes (dev servers, watchers, workers, tunnels, log tails) and for finite ones that may outlast `run_command` (deploys), instead of backgrounding them in your own shell: the process survives your shell, and you, other agents and the user can list it, read its output, send input/signals, or stop it. Pass `command` tokens (without `fire`) or `path` (+ `args`) from `search_commands`. One command in one cwd is one session: if it is already running, this returns its id (`already_running: true`) and replaces its note instead of starting a duplicate; if it ended, it starts again under the same id. It waits before returning: until the command's configured `ready` pattern (or your `wait_for` regex) appears, or with `wait_exit: true` until it exits (then `exit_code` is set), bounded by `timeout` seconds (default 50, max 600); the command's `fail` pattern (or your `fail_for`) ends it early as `failed`. The result has `session_id`, `status`, `waited`, the last `lines` lines of output (default 100) and `next_offset` for `read_session_output`. `env` sets extra environment variables for the program (e.g. `{\"VERSION\": \"1.4.0\"}`). If the call is cut off, the session keeps running: continue with `read_session_output`. Fails for commands the user reserved for humans (`agents: false`)."
     )]
     async fn start_session(
         &self,
@@ -1074,7 +1134,7 @@ impl FireMcpServer {
     }
 
     #[tool(
-        description = "Restart a session in one step, e.g. after changing code: stops it if it is running, then starts the same command again from the same directory under the same id (keeping its note unless you pass `note`), and waits until the command's `ready` pattern (or your `wait_for` regex) appears, bounded by `timeout` seconds (default 50). Works on running and ended sessions. Returns the same fields as `start_session`. Fails for commands the user reserved for humans (`agents: false`)."
+        description = "Restart a session in one step, e.g. after changing code: stops it if it is running, then starts the same command again from the same directory under the same id (keeping its note unless you pass `note`), and waits until the command's `ready` pattern (or your `wait_for` regex) appears, bounded by `timeout` seconds (default 50); its `fail` pattern (or `fail_for`) ends it early. Works on running and ended sessions. Returns the same fields as `start_session`. Fails for commands the user reserved for humans (`agents: false`)."
     )]
     async fn restart_session(
         &self,
@@ -1219,6 +1279,7 @@ fn run_command_blocking(
     command: Option<Vec<String>>,
     cwd: Option<String>,
     timeout: Option<f64>,
+    env: Option<std::collections::BTreeMap<String, String>>,
 ) -> Json<RunCommandResult> {
     let cwd = requested_cwd(cwd.as_deref());
     let tokens = match command_tokens(path.clone(), args, command) {
@@ -1270,6 +1331,7 @@ fn run_command_blocking(
     Json(run_command_process(
         &tokens,
         Some(&cwd),
+        env.as_ref(),
         wait_timeout(timeout, RUN_COMMAND_TIMEOUT.as_secs_f64()),
     ))
 }
@@ -1281,15 +1343,29 @@ fn read_session_blocking(request: SessionOutputRequest) -> String {
         since,
         wait_for,
         wait_exit,
+        fail_for,
         timeout,
     } = request;
-    let pattern = match optional_pattern(wait_for.as_deref()) {
-        Ok(pattern) => pattern,
+    let patterns = optional_pattern(wait_for.as_deref())
+        .and_then(|pattern| Ok((pattern, optional_pattern(fail_for.as_deref())?)));
+    let (pattern, fail) = match patterns {
+        Ok(patterns) => patterns,
         Err(err) => return to_json(&serde_json::json!({ "error": err })),
+    };
+    let exit = wait_exit == Some(true);
+    // Only a wait can end early on the command's configured `fail` pattern.
+    let fail = match fail {
+        None if pattern.is_some() || exit => crate::session::list_sessions()
+            .into_iter()
+            .find(|session| session.id == id)
+            .and_then(|session| patterns_of(std::path::Path::new(&session.cwd), &session.command).1)
+            .and_then(|fail| crate::session::wait::parse_pattern(&fail).ok()),
+        fail => fail,
     };
     let until = crate::session::wait::Until {
         pattern,
-        exit: wait_exit == Some(true),
+        fail,
+        exit,
         idle: None,
     };
     match crate::session::wait::wait(
@@ -1300,7 +1376,6 @@ fn read_session_blocking(request: SessionOutputRequest) -> String {
     ) {
         Ok(waited) => {
             let session = waited.session.clone().info();
-            let lines = since.is_none().then(|| lines.unwrap_or(100));
             to_json(&SessionOutput {
                 session,
                 read: ReadResult::from_waited(waited, lines),
@@ -1350,6 +1425,7 @@ fn send_input_blocking(request: SendInputRequest) -> SendInputResult {
             Duration::from_millis(idle_ms.unwrap_or(crate::session::DEFAULT_REPLY_IDLE_MS))
         }),
         pattern,
+        fail: None,
         exit: false,
     };
     match crate::session::wait::wait(
@@ -1376,7 +1452,10 @@ fn start_session_blocking(request: StartSessionRequest) -> StartSessionResult {
         cwd,
         wait_for,
         wait_exit,
+        fail_for,
         timeout,
+        lines,
+        env,
     } = request;
     let refused = |stderr: String| {
         StartSessionResult::from(CliResult {
@@ -1389,24 +1468,58 @@ fn start_session_blocking(request: StartSessionRequest) -> StartSessionResult {
         Ok(tokens) => tokens,
         Err(err) => return refused(err),
     };
-    let explicit = match optional_pattern(wait_for.as_deref()) {
-        Ok(pattern) => pattern,
+    let wait = match Wait::new(wait_for, fail_for, wait_exit == Some(true), timeout, lines) {
+        Ok(wait) => wait,
         Err(err) => return refused(err),
     };
-    let ready = ready_of(&requested_cwd(cwd.as_deref()), &tokens);
+    let configured = patterns_of(&requested_cwd(cwd.as_deref()), &tokens);
     let mut cli_args = vec!["--bg", "--agent", "-m", note.as_str()];
     cli_args.extend(tokens.iter().map(String::as_str));
-    let mut result = StartSessionResult::from(run_fire_result(&cli_args, cwd.as_deref()));
+    let mut result =
+        StartSessionResult::from(run_fire_with_env(&cli_args, cwd.as_deref(), env.as_ref()));
     // Reported by `fire --bg` when it reuses the session this command already has here.
     result.already_running = result.ok && result.stderr.contains("already running here");
-    wait_after_start(result, explicit, ready, wait_exit == Some(true), timeout)
+    wait_after_start(result, wait, configured)
 }
 
-/// The `ready` pattern of `command` as resolved from `cwd`.
-fn ready_of(cwd: &std::path::Path, command: &[String]) -> Option<String> {
+/// The `ready` and `fail` patterns of `command` as resolved from `cwd`.
+fn patterns_of(cwd: &std::path::Path, command: &[String]) -> (Option<String>, Option<String>) {
     let config = crate::config::load_config_from(cwd);
     crate::resolve::resolve_command(&config, command)
-        .and_then(|resolved| crate::session::ready_pattern(&resolved))
+        .map(|resolved| {
+            (
+                crate::session::ready_pattern(&resolved),
+                crate::session::fail_pattern(&resolved),
+            )
+        })
+        .unwrap_or_default()
+}
+
+/// What `start_session` and `restart_session` were asked to wait for.
+struct Wait {
+    pattern: Option<regex::Regex>,
+    fail: Option<regex::Regex>,
+    exit: bool,
+    timeout: Option<f64>,
+    lines: Option<usize>,
+}
+
+impl Wait {
+    fn new(
+        wait_for: Option<String>,
+        fail_for: Option<String>,
+        exit: bool,
+        timeout: Option<f64>,
+        lines: Option<usize>,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            pattern: optional_pattern(wait_for.as_deref())?,
+            fail: optional_pattern(fail_for.as_deref())?,
+            exit,
+            timeout,
+            lines,
+        })
+    }
 }
 
 /// After `fire --bg` or `fire cli restart` started a session: waits for `explicit`, else for the
@@ -1414,15 +1527,13 @@ fn ready_of(cwd: &std::path::Path, command: &[String]) -> Option<String> {
 /// was read to the result.
 fn wait_after_start(
     mut result: StartSessionResult,
-    explicit: Option<regex::Regex>,
-    ready: Option<String>,
-    wait_exit: bool,
-    timeout: Option<f64>,
+    wait: Wait,
+    (ready, fail): (Option<String>, Option<String>),
 ) -> StartSessionResult {
     let Some(id) = result.session_id.clone() else {
         return result;
     };
-    let pattern = match explicit {
+    let pattern = match wait.pattern {
         Some(pattern) => Some(pattern),
         None if !result.already_running => {
             match ready.as_deref().map(crate::session::wait::parse_pattern) {
@@ -1440,13 +1551,20 @@ fn wait_after_start(
     };
     let until = crate::session::wait::Until {
         pattern,
-        exit: wait_exit,
+        // An invalid configured `fail` is reported by `check_config`; it just isn't used here.
+        fail: wait
+            .fail
+            .or_else(|| fail.and_then(|fail| crate::session::wait::parse_pattern(&fail).ok())),
+        exit: wait.exit,
         idle: None,
     };
-    let lines = result.already_running.then_some(20);
-    if let Ok(waited) =
-        crate::session::wait::wait(&id, 0, &until, wait_timeout(timeout, DEFAULT_WAIT_SECS))
-    {
+    let lines = wait.lines.or_else(|| result.already_running.then_some(20));
+    if let Ok(waited) = crate::session::wait::wait(
+        &id,
+        0,
+        &until,
+        wait_timeout(wait.timeout, DEFAULT_WAIT_SECS),
+    ) {
         result.read = Some(ReadResult::from_waited(waited, lines));
     }
     result
@@ -1458,6 +1576,8 @@ fn restart_session_blocking(request: RestartSessionRequest) -> StartSessionResul
         note,
         wait_for,
         timeout,
+        fail_for,
+        lines,
     } = request;
     let refused = |stderr: String| {
         StartSessionResult::from(CliResult {
@@ -1466,8 +1586,8 @@ fn restart_session_blocking(request: RestartSessionRequest) -> StartSessionResul
             stderr,
         })
     };
-    let explicit = match optional_pattern(wait_for.as_deref()) {
-        Ok(pattern) => pattern,
+    let wait = match Wait::new(wait_for, fail_for, false, timeout, lines) {
+        Ok(wait) => wait,
         Err(err) => return refused(err),
     };
     let Some(session) = crate::session::list_sessions()
@@ -1476,14 +1596,14 @@ fn restart_session_blocking(request: RestartSessionRequest) -> StartSessionResul
     else {
         return refused(format!("no session `{id}`; see list_sessions"));
     };
-    let ready = ready_of(std::path::Path::new(&session.cwd), &session.command);
+    let configured = patterns_of(std::path::Path::new(&session.cwd), &session.command);
     let mut cli_args = vec!["restart", "--agent"];
     if let Some(note) = note.as_deref() {
         cli_args.extend(["-m", note]);
     }
     cli_args.push(&id);
     let result = StartSessionResult::from(run_fire_cli(&cli_args, None));
-    wait_after_start(result, explicit, ready, false, timeout)
+    wait_after_start(result, wait, configured)
 }
 
 fn prune_missing_globals() -> GlobalResult {
@@ -1524,7 +1644,7 @@ fn to_json<T: Serialize>(value: &T) -> String {
 
 /// Single line on purpose: some MCP clients only show the first line, or a truncated prefix,
 /// of a server's instructions. The critical rule therefore comes first.
-const INSTRUCTIONS: &str = "Long-running fire commands always use `start_session`, never your own shell, and you never poll with sleep loops: the tools wait for you. Decide in order: 1) find the command with `search_commands` and pass your working directory as `cwd`; 2) check `list_sessions` and reuse a matching session; 3) if it is `long_running: true` or will not exit on its own, call `start_session` with a short `note` (it returns once the server is ready); if it is finite, call `run_command`, or for one that outlasts it (a deploy) `start_session` with `wait_exit: true`. To wait on a session use `read_session_output` with `wait_for` (regex) or `wait_exit`, and `since: next_offset` to read only what is new; `send_input` returns the reply (`wait_for` a prompt). After a code change, `restart_session` restarts and waits for ready in one call. Also `signal_session`, `stop_session`, `forget_session`. Never run `agents: false` commands. If the project has a fire config but no command fits the task (a deploy, a migration), add it to that config (read `get_docs` `commands-and-args` and `sessions`) and run it through fire: never your shell's background mode instead. If there is no fire config, use `init_project`; use `get_docs` to edit configs. Change global setup only when the user asks.";
+const INSTRUCTIONS: &str = "Long-running fire commands always use `start_session`, never your own shell, and you never poll with sleep loops: the tools wait for you. Decide in order: 1) find the command with `search_commands` and pass your working directory as `cwd`; 2) check `list_sessions` and reuse a matching session; 3) if it is `long_running: true` or will not exit on its own, call `start_session` with a short `note` (it returns once the server is ready); if it is finite, call `run_command`, or for one that outlasts it (a deploy) `start_session` with `wait_exit: true`. To wait on a session use `read_session_output` with `wait_for` (regex) or `wait_exit` (`fail_for` ends it early on an error), and `since: next_offset` to read only what is new; a wait cut off by a closed connection loses nothing: call again with the same `since`; `send_input` returns the reply (`wait_for` a prompt). After a code change, `restart_session` restarts and waits for ready in one call. Also `signal_session`, `stop_session`, `forget_session`. Never run `agents: false` commands. If the project has a fire config but no command fits the task (a deploy, a migration), add it to that config with a `description` (read `get_docs` `commands-and-args` and `sessions`), validate it with `check_config`, and run it through fire: never your shell's background mode instead. If there is no fire config, use `init_project`; use `get_docs` to edit configs. Change global setup only when the user asks.";
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for FireMcpServer {

@@ -123,6 +123,10 @@ pub(crate) struct CommandSpec {
     /// starting it detached waits for it. Inherited by subcommands.
     #[serde(default)]
     pub(crate) ready: Option<String>,
+    /// Regex that shows up in the output when the command failed (e.g. `rollback|failed`):
+    /// waits on it (for `ready`, or until it exits) end early with a failure. Inherited.
+    #[serde(default)]
+    pub(crate) fail: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Clone, Default)]

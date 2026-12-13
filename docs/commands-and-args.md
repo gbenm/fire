@@ -53,6 +53,7 @@ A command spec supports:
 - `session`: set to `false` to always run the command directly instead of in a [session](./sessions.md) (default: `true`, sessions are used when running in a terminal).
 - `long_running`: set to `true` for servers, watchers and workers. Without a terminal (agents, scripts) the command then starts as a detached [session](./sessions.md#long-running-commands-without-a-terminal) and returns its id instead of blocking (default: `false`).
 - `ready`: a regular expression that appears in the command's output once it is up (`"listening on|ready in"`). Starting it detached (`fire --bg`, `long_running` without a terminal, MCP `start_session`) waits until it appears, up to 60 seconds (`FIRE_READY_TIMEOUT`, `0` = don't wait); see [Ready when the output says so](./sessions.md#ready-when-the-output-says-so-ready).
+- `fail`: a regular expression that appears in the command's output when it failed (`"rollback|failed"`). Waits on the command (for `ready`, `fire cli wait`, the MCP session tools) end early with a failure instead of running until the timeout; see [Failing early](./sessions.md#failing-early-fail).
 
 String shorthand (`commands.foo: "npm test"`) is equivalent to a spec with `exec: "npm test"`.
 

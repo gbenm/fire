@@ -674,11 +674,23 @@ fn print_detached_hints(id: &str) {
 
 /// The `ready` pattern of a command (the nearest one up its chain).
 pub(crate) fn ready_pattern(resolved: &ResolvedCommand<'_>) -> Option<String> {
+    nearest(resolved, |spec| spec.ready.clone())
+}
+
+/// The command's `fail` pattern (output that means it failed), nearest in its chain.
+pub(crate) fn fail_pattern(resolved: &ResolvedCommand<'_>) -> Option<String> {
+    nearest(resolved, |spec| spec.fail.clone())
+}
+
+fn nearest(
+    resolved: &ResolvedCommand<'_>,
+    field: impl Fn(&crate::config::CommandSpec) -> Option<String>,
+) -> Option<String> {
     resolved
         .command_chain
         .iter()
         .rev()
-        .find_map(|entry| entry.spec().and_then(|spec| spec.ready.clone()))
+        .find_map(|entry| entry.spec().and_then(&field))
         .filter(|pattern| !pattern.is_empty())
 }
 
@@ -715,11 +727,20 @@ fn exit_unless_ready(id: &str, resolved: &ResolvedCommand<'_>) {
     eprintln!("[fire] waiting until {id} is ready (/{pattern}/)...");
     let until = wait::Until {
         pattern: Some(regex),
+        fail: fail_pattern(resolved).and_then(|fail| wait::parse_pattern(&fail).ok()),
         ..wait::Until::default()
     };
     let waited = wait::wait(id, 0, &until, timeout).unwrap_or_else(|err| fail(&err));
     match waited.reason {
         wait::Reason::Matched => eprintln!("[fire] {id} is ready"),
+        wait::Reason::Failed => {
+            eprint!("{}", wait::last_lines(&waited.output, 20));
+            eprintln!(
+                "[fire] {id} printed its `fail` pattern before it was ready (status: {})",
+                waited.session.status()
+            );
+            process::exit(1);
+        }
         wait::Reason::Timeout => {
             eprintln!(
                 "[fire] {id} is not ready after {}s; it keeps running. Wait longer: fire cli wait --for '{pattern}' {id}",
@@ -1291,6 +1312,7 @@ fn send_cli(args: &[String]) {
                 .then_some(Duration::from_millis(DEFAULT_REPLY_IDLE_MS))
         }),
         pattern: flags.pattern,
+        fail: flags.fail,
         exit: false,
     };
     let reply = wait::wait(

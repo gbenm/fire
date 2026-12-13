@@ -545,19 +545,21 @@ fn validate_command(
         });
     }
 
-    if let Some(ready) = chain
-        .last()
-        .and_then(|entry| entry.spec())
-        .and_then(|spec| spec.ready.as_deref())
-    {
-        if let Err(err) = crate::session::wait::parse_pattern(ready) {
+    for (field, hint) in [
+        ("ready", "`ready` is a regular expression matched against the command's output, e.g. `listening on|ready in`."),
+        ("fail", "`fail` is a regular expression matched against the command's output, e.g. `rollback|failed`."),
+    ] {
+        let pattern = chain.last().and_then(|entry| entry.spec()).and_then(|spec| match field {
+            "ready" => spec.ready.as_deref(),
+            _ => spec.fail.as_deref(),
+        });
+        if let Some(Err(err)) = pattern.map(crate::session::wait::parse_pattern) {
             diagnostics.push(Diagnostic {
                 file: file.config_path.clone(),
-                line: line_for_command_field(source, path, "ready"),
+                line: line_for_command_field(source, path, field),
                 severity: Severity::Error,
-                message: format!("Command `{label}` has an invalid `ready` pattern: {err}"),
-                hint: "`ready` is a regular expression matched against the command's output, e.g. `listening on|ready in`."
-                    .to_string(),
+                message: format!("Command `{label}` has an invalid `{field}` pattern: {err}"),
+                hint: hint.to_string(),
             });
         }
     }

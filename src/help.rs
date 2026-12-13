@@ -111,6 +111,9 @@ pub(crate) fn print_command_help(command_path: &[String], command: &CommandEntry
                 "Ready: once its output matches /{ready}/ (starting it detached waits for it)"
             );
         }
+        if let Some(fail) = spec.fail.as_deref().filter(|fail| !fail.is_empty()) {
+            println!("Fails: when its output matches /{fail}/ (waits on it stop early)");
+        }
         if spec.session == Some(false) {
             println!("Sessions: off, always runs directly (session: false)");
         }

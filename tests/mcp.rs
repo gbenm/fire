@@ -876,3 +876,75 @@ commands:
         .unwrap()
         .contains("exactly one"));
 }
+
+#[test]
+fn session_tools_cap_output_end_on_failure_take_env_and_check_configs() {
+    let mut project = Project::new(
+        "mcp-fail-env",
+        r#"
+commands:
+  rollout:
+    fail: "rollback"
+    exec: sh -c 'echo "v=$VERSION"; seq 1 300; echo "rollback started"; sleep 30'
+  version:
+    exec: sh -c 'echo "v=$VERSION"'
+"#,
+    );
+    let mut mcp = McpClient::start(&project);
+
+    // Waiting for the exit ends early on the `fail` pattern, with only the last lines.
+    let started = mcp.call(
+        "start_session",
+        json!({ "command": ["rollout"], "note": "deploy", "wait_exit": true, "timeout": 20, "env": { "VERSION": "9.9" } }),
+    );
+    let started = &started["structuredContent"];
+    let id = started["session_id"].as_str().unwrap().to_string();
+    project.session = Some(id.clone());
+    assert_eq!(started["waited"], "failed", "{started}");
+    assert_eq!(started["status"], "running");
+    assert_eq!(started["truncated"], true);
+    let output = started["output"].as_str().unwrap();
+    assert!(output.contains("rollback started"), "{output}");
+    assert!(output.lines().count() <= 100, "{output}");
+    assert!(!output.contains("v=9.9"), "{output}");
+
+    // More lines on request, also with a cursor; `env` reached the program.
+    let read = text_json(&mcp.call(
+        "read_session_output",
+        json!({ "id": id, "since": 0, "lines": 1000 }),
+    ));
+    assert!(read["output"].as_str().unwrap().contains("v=9.9"), "{read}");
+    assert!(read.get("truncated").is_none(), "{read}");
+    let failed = text_json(&mcp.call(
+        "read_session_output",
+        json!({ "id": id, "wait_exit": true, "timeout": 5 }),
+    ));
+    assert_eq!(failed["waited"], "failed", "{failed}");
+    mcp.call("stop_session", json!({ "id": id }));
+    project.session = None;
+
+    let version = mcp.call(
+        "run_command",
+        json!({ "command": ["version"], "env": { "VERSION": "1.2" } }),
+    );
+    assert!(version["structuredContent"]["stdout"]
+        .as_str()
+        .unwrap()
+        .contains("v=1.2"));
+
+    let checked = text_json(&mcp.call("check_config", json!({})));
+    assert_eq!(checked["ok"], true, "{checked}");
+    std::fs::write(
+        project.dir.join("fire.yml"),
+        "commands:\n  rollout:\n    exec: echo hi\n    fail: \"nope(\"\n",
+    )
+    .unwrap();
+    let checked = text_json(&mcp.call("check_config", json!({})));
+    assert_eq!(checked["ok"], false, "{checked}");
+    assert!(
+        checked["diagnostics"]
+            .to_string()
+            .contains("invalid `fail` pattern"),
+        "{checked}"
+    );
+}

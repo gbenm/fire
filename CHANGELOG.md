@@ -6,6 +6,25 @@ reconstructed from the git history.
 
 ## [Unreleased]
 
+### Added
+
+- `fail` command key, `fire cli wait --fail REGEX` and the MCP `fail_for` parameter: output that
+  means the command failed (`rollback|failed`) ends a wait early instead of running until the
+  timeout or the exit.
+- MCP `check_config` tool: validates the config files of a project, like `fire cli check`, right
+  after an agent edits one.
+- MCP `env` parameter on `start_session` and `run_command`: extra environment variables for the
+  command (a version to deploy) without wrapping it in `sh -c`.
+
+### Changed
+
+- MCP session tools return at most the last `lines` lines of output (default 100, also with
+  `since`, and in `start_session` / `restart_session`), so a deploy's build log no longer floods
+  the result; `truncated` says when earlier lines were cut.
+- MCP instructions and tool descriptions: a wait cut off by a closed connection loses nothing (call
+  `read_session_output` again with the same `since`); a command added to a config gets a
+  `description` and is validated with `check_config`.
+
 ## [3.5.1] - 2026-12-13
 
 ### Changed

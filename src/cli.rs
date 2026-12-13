@@ -326,7 +326,7 @@ fn print_cli_help() {
     println!(
         "  send [--raw] [--wait | --wait-for REGEX] [--idle MS] [--timeout SECS] <id> <text>  Type a line into a session (--raw: exact keys, e.g. '\\x03'); --wait/--wait-for print the reply"
     );
-    println!("  wait [--for REGEX] [--idle MS] [--timeout SECS] [--since OFFSET] <id> [lines]  Block until the session exits (its exit code) or its output matches REGEX (0); 124 on timeout, it keeps running. Prints the output and `next: --since N`");
+    println!("  wait [--for REGEX] [--fail REGEX] [--idle MS] [--timeout SECS] [--since OFFSET] <id> [lines]  Block until the session exits (its exit code) or its output matches REGEX (0) or the --fail REGEX (1); 124 on timeout, it keeps running. Prints the output and `next: --since N`");
     println!("  restart [-m \"note\"] <id>  Stop a session if it runs and start its command again (same id, directory and note), waiting for `ready`");
     println!("  kill <id> [SIGNAL]  Stop a session (TERM, then KILL), or send SIGNAL (INT, HUP, USR1...)");
 }

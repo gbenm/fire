@@ -31,6 +31,8 @@ pub(crate) const TIMEOUT_EXIT: i32 = 124;
 pub(crate) struct Until {
     /// A regex that must appear in the output read (from `since` on).
     pub(crate) pattern: Option<Regex>,
+    /// A regex that means it failed (e.g. `rollback|failed`): ends the wait early, as `failed`.
+    pub(crate) fail: Option<Regex>,
     /// Until the program exits.
     pub(crate) exit: bool,
     /// Until no new output arrived for this long.
@@ -52,6 +54,8 @@ pub(crate) enum Reason {
     Read,
     /// The pattern appeared.
     Matched,
+    /// The failure pattern appeared (the program may still be running).
+    Failed,
     /// The program ended (on its own or stopped).
     Exited,
     /// No new output for the idle time.
@@ -137,6 +141,12 @@ pub(crate) fn wait(
             text = read_clean(&path, since, end);
         }
         let reason = if until
+            .fail
+            .as_ref()
+            .is_some_and(|fail| matches_program_output(fail, &text.0))
+        {
+            Reason::Failed
+        } else if until
             .pattern
             .as_ref()
             .is_some_and(|pattern| matches_program_output(pattern, &text.0))
@@ -191,6 +201,7 @@ pub(crate) fn last_lines(text: &str, lines: usize) -> String {
 #[derive(Debug, Default)]
 pub(crate) struct WaitFlags {
     pub(crate) pattern: Option<Regex>,
+    pub(crate) fail: Option<Regex>,
     pub(crate) idle: Option<Duration>,
     pub(crate) timeout: Option<Duration>,
     pub(crate) since: Option<u64>,
@@ -216,6 +227,10 @@ pub(crate) fn parse_flags(args: &[String]) -> (WaitFlags, Vec<String>) {
             "--for" | "--wait-for" => {
                 let pattern = value.unwrap_or_else(|| fail(&format!("{arg} takes a regex")));
                 flags.pattern = Some(parse_pattern(pattern).unwrap_or_else(|err| fail(&err)));
+            }
+            "--fail" => {
+                let pattern = value.unwrap_or_else(|| fail("--fail takes a regex"));
+                flags.fail = Some(parse_pattern(pattern).unwrap_or_else(|err| fail(&err)));
             }
             "--idle" => {
                 let ms = value
@@ -243,12 +258,13 @@ pub(crate) fn parse_flags(args: &[String]) -> (WaitFlags, Vec<String>) {
 }
 
 const WAIT_USAGE: &str =
-    "Usage: fire cli wait [--for REGEX] [--idle MS] [--timeout SECS] [--since OFFSET] <id> [lines]";
+    "Usage: fire cli wait [--for REGEX] [--fail REGEX] [--idle MS] [--timeout SECS] [--since OFFSET] <id> [lines]";
 
 /// `fire cli wait`: blocks until the program exits, or with `--for` until the regex appears in
 /// its output (checked from `--since`, else from the start of its log). Prints the output (only
-/// what is new with `--since`, else the last `lines` lines) and exits 0 on a match, with the
-/// program's code when it ended, or 124 when the timeout ran out (it keeps running).
+/// what is new with `--since`, else the last `lines` lines) and exits 0 on a match, 1 when the
+/// `--fail` regex appears, with the program's code when it ended, or 124 when the timeout ran out
+/// (it keeps running).
 pub(crate) fn wait_cli(args: &[String]) -> ! {
     let (flags, rest) = parse_flags(args);
     let (id, lines) = match &rest[..] {
@@ -264,6 +280,7 @@ pub(crate) fn wait_cli(args: &[String]) -> ! {
     let until = Until {
         exit: flags.pattern.is_none() && flags.idle.is_none(),
         pattern: flags.pattern,
+        fail: flags.fail,
         idle: flags.idle,
     };
     let waited = wait(
@@ -290,6 +307,10 @@ pub(crate) fn report(id: &str, waited: &Waited, had_pattern: bool) -> i32 {
         Reason::Matched => {
             eprintln!("[fire] {id}: pattern found");
             0
+        }
+        Reason::Failed => {
+            eprintln!("[fire] {id}: failure pattern found");
+            1
         }
         Reason::Read | Reason::Idle => 0,
         Reason::Exited => {

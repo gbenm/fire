@@ -104,6 +104,29 @@ away:
 `ready` is inherited by subcommands, `fire help <command>` shows it, and `fire cli check` rejects an
 invalid regex.
 
+### Failing early (`fail`)
+`ready` says when a command is up; `fail` says when it went wrong. Give it a regular expression
+that only appears on failure, and every wait on the command ends as soon as it shows up instead of
+running until the timeout or the exit:
+
+```yaml
+commands:
+  deploy:
+    ready: "stack deployed"
+    fail: "rollback|failed to"
+    exec: ./scripts/deploy.sh
+```
+
+- Starting it detached (waiting for `ready`) prints its last lines and exits 1.
+- `fire cli wait --fail REGEX` does the same for any wait (exit 1); without `--fail` it doesn't
+  use the configured pattern.
+- The MCP `start_session`, `restart_session` and `read_session_output` (when waiting) return
+  `waited: failed`; `fail_for` overrides the configured pattern.
+- The program may keep running: fire only stops waiting. Stop it if it should not go on.
+
+Like `ready`, it is inherited by subcommands, `fire help` shows it, fire's own `[fire] ...` lines
+never match, and `fire cli check` rejects an invalid regex.
+
 ## Managing sessions
 ```bash
 fire --bg -m "api for auth e2e tests" api dev     # start detached, prints the session id

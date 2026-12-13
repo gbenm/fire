@@ -22,9 +22,15 @@ commands:
     exec: sh -c 'echo boom; exit 4'
   deploy:
     exec: sh -c 'echo step1; sleep 1; echo step2; exit 3'
+  rollout:
+    long_running: true
+    ready: "stack deployed"
+    fail: "rollback"
+    exec: sh -c 'echo "v=$VERSION"; echo "rollback started"; sleep 30'
   bad:
     exec: sleep 1
     ready: "unclosed("
+    fail: "nope("
 "#;
 
 /// Runs `fire <args>` without a terminal; returns (exit code, stdout, stderr).
@@ -149,6 +155,7 @@ fn check_rejects_an_invalid_ready_pattern() {
     assert_ne!(code, 0);
     let all = format!("{out}{err}");
     assert!(all.contains("invalid `ready` pattern"), "{all}");
+    assert!(all.contains("invalid `fail` pattern"), "{all}");
     assert!(!all.contains("Unknown configuration key `ready`"), "{all}");
 }
 
@@ -196,4 +203,40 @@ fn restart_reuses_the_id_and_waits_for_ready_again() {
     let (code, _, err) = project.cli(&["restart", "nope-1234"]);
     assert_ne!(code, 0);
     assert!(err.contains("No session"), "{err}");
+}
+
+#[test]
+fn the_fail_pattern_ends_waits_early_with_a_failure() {
+    let mut project = Project::new("session-wait-fail", CONFIG);
+    let started = Instant::now();
+    let output = project
+        .fire(&["--bg", "rollout"])
+        .env("VERSION", "9.9")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr).replace('\r', "");
+    let id = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    project.session = Some(id.clone());
+    // Not the 30 s it keeps running for, nor the 60 s `ready` timeout.
+    assert!(started.elapsed() < Duration::from_secs(10), "{stderr}");
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("rollback started"), "{stderr}");
+    assert!(stderr.contains("`fail` pattern"), "{stderr}");
+    // The environment reaches the detached program.
+    let (_, logs, _) = project.cli(&["logs", &id]);
+    assert!(logs.contains("v=9.9"), "{logs}");
+
+    let (code, _, err) = project.cli(&[
+        "wait",
+        "--for",
+        "never",
+        "--fail",
+        "rollback",
+        "--timeout",
+        "5",
+        &id,
+    ]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("failure pattern found"), "{err}");
 }

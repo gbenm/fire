@@ -563,6 +563,7 @@ fn core_cli_session_args(
             &[],
             &[
                 ("--for", "Wait until this regex appears in the output"),
+                ("--fail", "Stop early, exit 1, once this regex appears"),
                 (
                     "--timeout",
                     "Give up after this many seconds (exit 124; it keeps running)",
@@ -1729,7 +1730,7 @@ commands:
         assert!(values("send", &["--wait-for"]).is_empty());
         assert_eq!(
             values("wait", &["--for", "up"]),
-            ["--timeout", "--idle", "--since", "api-1", "old-2"]
+            ["--fail", "--timeout", "--idle", "--since", "api-1", "old-2"]
         );
         assert!(values("wait", &["api-1"]).is_empty());
         assert!(values("send", &["api-1"]).is_empty());

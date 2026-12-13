@@ -93,7 +93,8 @@ fn session_commands_complete_ids_with_descriptions() {
 
     let wait = complete(&project, &["wait", ""]);
     assert!(wait[0].starts_with("--for\t"), "{wait:?}");
-    assert_eq!(&wait[4..], &logs[..]);
+    assert!(wait[1].starts_with("--fail\t"), "{wait:?}");
+    assert_eq!(&wait[5..], &logs[..]);
     assert!(complete(&project, &["send", &server, ""]).is_empty());
 
     let signals = complete(&project, &["kill", &server, ""]);

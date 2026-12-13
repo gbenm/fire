@@ -25,13 +25,16 @@ The server's instructions are a short decision guide, on one line with the criti
    agent never polls with sleep loops: the tools wait.
 2. Find the command with `search_commands` before writing one. If the project has a fire config
    but no command fits the task (a deploy, a migration), the agent adds it to that config and runs
-   it through fire, never through its shell's background mode.
+   it through fire, never through its shell's background mode. It gives the command a
+   `description` and validates the config with `check_config`.
 3. Check `list_sessions` and reuse what is already running.
 4. Long-running (`long_running: true`, or it doesn't exit on its own): `start_session` with a
    note; it returns once the server is ready. Finite (build, test, lint): `run_command`, or for one
    that outlasts it (a deploy), `start_session` with `wait_exit: true`.
-5. Wait on a session with `read_session_output` (`wait_for` a regex, or `wait_exit`) and read only
-   what is new with `since: next_offset`; `send_input` returns the reply (`wait_for` a prompt).
+5. Wait on a session with `read_session_output` (`wait_for` a regex, or `wait_exit`; `fail_for`
+   ends it early) and read only what is new with `since: next_offset`; a wait cut off by a closed
+   connection loses nothing (call again with the same `since`); `send_input` returns the reply
+   (`wait_for` a prompt).
 6. After a code change, `restart_session` restarts a session and waits for it to be ready in one
    call. Also `signal_session`, `stop_session` and `forget_session`; never run `agents: false` commands;
    if the project has no config, use `init_project`, then use `get_docs` to edit it; change global
@@ -189,6 +192,12 @@ must use `start_session`. A `needs` array names the commands that Fire runs firs
 Underlying `exec` and `eval` templates are omitted by default. Pass `include_exec: true` only when
 their implementation is useful as context; run the returned `path`, never a copied template.
 
+### `check_config`
+Validates the fire config files that apply in `cwd`, the same checks as `fire cli check`: unknown
+or misplaced keys, wrong types, invalid `ready` / `fail` regexes, broken references. Returns `ok`
+and `diagnostics`, each with `file`, `line`, `severity`, `message` and `hint`. Call it after editing
+a config, before running the new command.
+
 ### `run_command`
 Runs a finite configured command to completion. Pass `path` exactly as returned by
 `search_commands` (including the leading `fire`) and optional `args` as an array; each argument is
@@ -199,7 +208,8 @@ uses the MCP server's directory. The command is stopped after `timeout` seconds 
 600). Fire runs the command's complete `needs` graph under the same timeout. For anything longer
 (a deploy, a long test run) use `start_session` with `wait_exit: true`, which returns the exit
 code and output when it ends and keeps it running past a timeout; commands intended to keep
-running must be marked `long_running: true` and started with `start_session`.
+running must be marked `long_running: true` and started with `start_session`. `env` (an object of
+names to values, e.g. `{"VERSION": "1.4.0"}`) sets extra environment variables for the command.
 
 The structured result contains `exit_code`, separate `stdout` and `stderr`, `timed_out`, and
 `stdout_truncated` / `stderr_truncated`. Each output stream is capped at 64 KiB. `exit_code` is
@@ -222,20 +232,28 @@ The session tools wait inside the call, so an agent never polls with sleep loops
 - `wait_for`: a regex that must appear in the output (`listening on|error`, a REPL prompt like
   `mydb=#`). Lines fire itself prints (`[fire] cmd ...`) never match.
 - `wait_exit: true`: until the program exits.
+- `fail_for`: a regex that means it failed (`rollback|failed`); the wait ends early with `waited:
+  failed`. Defaults to the command's [`fail`](./sessions.md#failing-early-fail) pattern.
 - `timeout`: most seconds to wait (default 50, below common client limits; max 600).
-- Every result has `waited`, why it returned: `read` (nothing to wait for), `matched`, `exited`,
-  `idle`, `timeout` (it keeps running) or `lost`; plus `status`, `exit_code` and `next_offset`.
+- Every result has `waited`, why it returned: `read` (nothing to wait for), `matched`, `failed`,
+  `exited`, `idle`, `timeout` (it keeps running) or `lost`; plus `status`, `exit_code` and
+  `next_offset`.
 - `next_offset` is a cursor: pass it as `since` to `read_session_output` to get only what was
   written after it. On `timeout`, call again with `since: next_offset` to keep waiting without
   reading the same output twice. A session that was started again has a new log, so an old cursor
   starts over from its beginning.
+- If the call itself is cut off (the client's connection closed, the MCP server restarted), the
+  session is not affected: its supervisor doesn't depend on the MCP server. Call
+  `read_session_output` again with the same `since` (or `0`) and the same wait.
 
 Output is plain text, stdout and stderr merged (sessions run on a pty), escape sequences removed
-and `\r` progress redraws collapsed; at most the newest 256 KiB of a read (`truncated: true`).
+and `\r` progress redraws collapsed. A result holds at most the last `lines` lines (default 100,
+also with `since`) of the newest 256 KiB; `truncated: true` says earlier output was cut, so a
+deploy's whole build log never floods the result. Pass a larger `lines` to see more.
 
 ### `read_session_output`
 Takes an `id` and returns the session plus its `output`: by default the last `lines` (default 100)
-right away. With `since`, only what was written after that offset. With `wait_for` and/or
+right away; `lines` also caps what `since` returns. With `since`, only what was written after that offset. With `wait_for` and/or
 `wait_exit` it waits first (see above); `wait_for` looks at the output after `since`, or at the
 whole log without it, so a pattern already printed returns at once.
 
@@ -253,7 +271,10 @@ copies of the same server.
 It waits before returning: until the command's [`ready`](./sessions.md#ready-when-the-output-says-so-ready)
 pattern appears (or your own `wait_for`), or with `wait_exit: true` until the program exits, for a
 finite command that can outlast `run_command` such as a deploy. A session that was already running
-is not waited for unless you pass `wait_for` or `wait_exit`.
+is not waited for unless you pass `wait_for` or `wait_exit`. The command's `fail` pattern (or
+`fail_for`) ends the wait early with `waited: failed`, and `env` sets extra environment variables
+for the program (a session reused while running keeps its own). The result carries the last
+`lines` lines of output (default 100).
 
 The result is MCP structured content (with an output schema), with the session's `status`,
 `exit_code`, `waited`, its `output` since it started and `next_offset` (see
@@ -274,7 +295,8 @@ do not read structured content:
 ```
 
 ### `restart_session`
-Takes `id`, an optional new `note` (omitted, the session keeps its note), `wait_for` and `timeout`.
+Takes `id`, an optional new `note` (omitted, the session keeps its note), `wait_for`, `fail_for`,
+`lines` and `timeout`.
 Stops the session if it is running (as `stop_session`), then starts the same command again from the
 same directory under the same id (`fire cli restart`), and waits like `start_session`: for your
 `wait_for` regex, or else the command's `ready` pattern. Works on running and ended sessions, so
