@@ -26,7 +26,15 @@ fn complete(project: &Project, words: &[&str]) -> Vec<String> {
         .expect("run fire __complete");
     String::from_utf8_lossy(&output.stdout)
         .lines()
-        .map(str::to_string)
+        // Session ages (`· 0s`) tick between two calls; the tests compare everything else.
+        .map(|line| match line.rsplit_once(" · ") {
+            Some((rest, age))
+                if age.ends_with('s') && age[..age.len() - 1].parse::<u64>().is_ok() =>
+            {
+                rest.to_string()
+            }
+            _ => line.to_string(),
+        })
         .collect()
 }
 
@@ -63,7 +71,7 @@ fn session_commands_complete_ids_with_descriptions() {
     assert_eq!(fg.len(), 1, "{fg:?}");
     assert!(
         fg[0].starts_with(&format!(
-            "{server}\trunning · fire server · \"for completion\" · "
+            "{server}\trunning · fire server · \"for completion\""
         )),
         "{fg:?}"
     );
@@ -80,7 +88,7 @@ fn session_commands_complete_ids_with_descriptions() {
         "running first: {logs:?}"
     );
     assert!(
-        logs[1].starts_with(&format!("{done}\texited 0 · fire quick · ")),
+        logs[1].starts_with(&format!("{done}\texited 0 · fire quick")),
         "{logs:?}"
     );
     assert_eq!(complete(&project, &["kill", ""]), logs);
