@@ -6,6 +6,8 @@ reconstructed from the git history.
 
 ## [Unreleased]
 
+## [3.6.1] - 2026-12-14
+
 ### Changed
 
 - MCP waits and `run_command` last at most 110 seconds per call (was 600): Claude Code cuts a tool
@@ -396,7 +398,8 @@ Version bump only.
 - First release: commands from YAML, namespaces and groups, global install, `include`, `init`,
   `runner` / `fallback_runner` / `check`, `before`, placeholders and macros, completion.
 
-[Unreleased]: https://github.com/gbenm/fire/compare/v3.6.0...HEAD
+[Unreleased]: https://github.com/gbenm/fire/compare/v3.6.1...HEAD
+[3.6.1]: https://github.com/gbenm/fire/compare/v3.6.0...v3.6.1
 [3.6.0]: https://github.com/gbenm/fire/compare/v3.5.1...v3.6.0
 [3.5.1]: https://github.com/gbenm/fire/compare/v3.5.0...v3.5.1
 [3.5.0]: https://github.com/gbenm/fire/compare/v3.4.0...v3.5.0
