@@ -205,7 +205,7 @@ appended as one unchanged token. Or pass `command`, the tokens without `fire`
 (`["api", "migrate", "up"]`), the same form `start_session` takes; exactly one of the two. Pass the
 same `cwd` used for discovery so the command resolves and runs in that project; without it, Fire
 uses the MCP server's directory. The command is stopped after `timeout` seconds (default 60, max
-600). Fire runs the command's complete `needs` graph under the same timeout. For anything longer
+110). Fire runs the command's complete `needs` graph under the same timeout. For anything longer
 (a deploy, a long test run) use `start_session` with `wait_exit: true`, which returns the exit
 code and output when it ends and keeps it running past a timeout; commands intended to keep
 running must be marked `long_running: true` and started with `start_session`. `env` (an object of
@@ -234,7 +234,10 @@ The session tools wait inside the call, so an agent never polls with sleep loops
 - `wait_exit: true`: until the program exits.
 - `fail_for`: a regex that means it failed (`rollback|failed`); the wait ends early with `waited:
   failed`. Defaults to the command's [`fail`](./sessions.md#failing-early-fail) pattern.
-- `timeout`: most seconds to wait (default 50, below common client limits; max 600).
+- `timeout`: most seconds to wait (default 50, max 110). Some clients cut a tool call off after
+  about 120 seconds (Claude Code does), so a single call never waits longer: to wait for a deploy
+  that takes 10 minutes, call `read_session_output` with `wait_exit: true` and `since:
+  next_offset` again after each `timeout`. Nothing is lost between calls.
 - Every result has `waited`, why it returned: `read` (nothing to wait for), `matched`, `failed`,
   `exited`, `idle`, `timeout` (it keeps running) or `lost`; plus `status`, `exit_code` and
   `next_offset`.

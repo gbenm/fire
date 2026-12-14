@@ -6,6 +6,12 @@ reconstructed from the git history.
 
 ## [Unreleased]
 
+### Changed
+
+- MCP waits and `run_command` last at most 110 seconds per call (was 600): Claude Code cuts a tool
+  call off after about 120 seconds. Longer waits continue with another `read_session_output` call
+  and `since: next_offset`.
+
 ## [3.6.0] - 2026-12-13
 
 ### Added

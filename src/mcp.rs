@@ -277,7 +277,7 @@ struct RunCommandRequest {
     command: Option<Vec<String>>,
     /// Project directory to resolve and run the command from. Defaults to the server's cwd.
     cwd: Option<String>,
-    /// Seconds before the command is stopped (default 60, max 600). For anything longer, use
+    /// Seconds before the command is stopped (default 60, max 110). For anything longer, use
     /// `start_session` with `wait_exit: true`.
     timeout: Option<f64>,
     /// Extra environment variables for the command, e.g. `{"VERSION": "1.4.0"}`, read by the
@@ -313,7 +313,9 @@ fn command_tokens(
 const DEFAULT_WAIT_SECS: f64 = 50.0;
 /// Trailing lines of output a session tool returns unless asked for more.
 const DEFAULT_LINES: usize = 100;
-const MAX_WAIT_SECS: f64 = 600.0;
+/// Below the ~120 s after which some MCP clients (Claude Code) cut a tool call off; longer waits
+/// continue with another call (`since: next_offset`).
+const MAX_WAIT_SECS: f64 = 110.0;
 
 fn wait_timeout(timeout: Option<f64>, default: f64) -> Duration {
     Duration::from_secs_f64(
@@ -362,7 +364,7 @@ struct SessionOutputRequest {
     /// Stop waiting early, with `waited: failed`, once this regex appears in the output (e.g.
     /// `rollback|failed`). Defaults to the command's configured `fail` pattern, if any.
     fail_for: Option<String>,
-    /// Most seconds to wait (default 50, max 600). On timeout `waited` is `timeout`: call again
+    /// Most seconds to wait (default 50, max 110). On timeout `waited` is `timeout`: call again
     /// with `since: next_offset` to keep waiting.
     timeout: Option<f64>,
 }
@@ -390,7 +392,7 @@ struct StartSessionRequest {
     /// Stop waiting early, with `waited: failed`, once this regex appears in the output (e.g.
     /// `rollback|failed`). Defaults to the command's configured `fail` pattern, if any.
     fail_for: Option<String>,
-    /// Most seconds to wait (default 50, max 600). On timeout it keeps running: continue with
+    /// Most seconds to wait (default 50, max 110). On timeout it keeps running: continue with
     /// `read_session_output` and `since: next_offset`.
     timeout: Option<f64>,
     /// Most trailing lines of output to return (default 100); earlier ones are cut and
@@ -411,7 +413,7 @@ struct RestartSessionRequest {
     /// Wait until this regex appears in the output. Defaults to the command's configured `ready`
     /// pattern, if any.
     wait_for: Option<String>,
-    /// Most seconds to wait (default 50, max 600).
+    /// Most seconds to wait (default 50, max 110).
     timeout: Option<f64>,
     /// Stop waiting early, with `waited: failed`, once this regex appears in the output (e.g.
     /// `rollback|failed`). Defaults to the command's configured `fail` pattern, if any.
@@ -435,7 +437,7 @@ struct SendInputRequest {
     wait_for: Option<String>,
     /// Milliseconds of quiet output that end the reply when `wait_for` is not given (default 500).
     idle_ms: Option<u64>,
-    /// Most seconds to wait for the reply (default 50, max 600).
+    /// Most seconds to wait for the reply (default 50, max 110).
     timeout: Option<f64>,
     /// `false` returns right after typing, without the reply.
     wait: Option<bool>,
@@ -1070,7 +1072,7 @@ impl FireMcpServer {
     }
 
     #[tool(
-        description = "Run a finite configured command to completion and return its exit code and separate stdout/stderr (capped at 64 KiB each). Pass the exact `path` from `search_commands` with optional `args` as separate unchanged tokens, or `command` as tokens without `fire`, plus the same `cwd` used for discovery (defaults to the server's directory). Stopped after `timeout` seconds (default 60, max 600); for longer ones (deploys, long test runs) use `start_session` with `wait_exit: true`. `env` sets extra environment variables (e.g. a version to deploy). Long-running commands are refused with a hint to use `start_session`; commands marked `agents: false` are also refused."
+        description = "Run a finite configured command to completion and return its exit code and separate stdout/stderr (capped at 64 KiB each). Pass the exact `path` from `search_commands` with optional `args` as separate unchanged tokens, or `command` as tokens without `fire`, plus the same `cwd` used for discovery (defaults to the server's directory). Stopped after `timeout` seconds (default 60, max 110); for longer ones (deploys, long test runs) use `start_session` with `wait_exit: true`. `env` sets extra environment variables (e.g. a version to deploy). Long-running commands are refused with a hint to use `start_session`; commands marked `agents: false` are also refused."
     )]
     async fn run_command(
         &self,
@@ -1114,7 +1116,7 @@ impl FireMcpServer {
     }
 
     #[tool(
-        description = "Read a session's terminal output (stdout and stderr merged, colors and progress redraws cleaned up) and its status, waiting first if asked, so you never poll with sleep loops. By default it returns right away. `since: next_offset` (from any earlier result) reads only what was written after it; either way at most the last `lines` lines (default 100) come back, with `truncated` set when earlier ones were cut. `wait_for` (regex) waits until it appears; `wait_exit: true` waits until the program exits (a deploy, a test run); `fail_for` (regex, default the command's `fail` pattern) ends a wait early as `failed`. Waits are bounded by `timeout` seconds (default 50, max 600); `waited` says why it returned (`matched`, `failed`, `exited`, `timeout`...). On `timeout`, or if the call is cut off (the connection closed), the session keeps running: call again with `since: next_offset`, or the same `since` as before."
+        description = "Read a session's terminal output (stdout and stderr merged, colors and progress redraws cleaned up) and its status, waiting first if asked, so you never poll with sleep loops. By default it returns right away. `since: next_offset` (from any earlier result) reads only what was written after it; either way at most the last `lines` lines (default 100) come back, with `truncated` set when earlier ones were cut. `wait_for` (regex) waits until it appears; `wait_exit: true` waits until the program exits (a deploy, a test run); `fail_for` (regex, default the command's `fail` pattern) ends a wait early as `failed`. Waits are bounded by `timeout` seconds (default 50, max 110); `waited` says why it returned (`matched`, `failed`, `exited`, `timeout`...). On `timeout` (longer waits take several calls), or if the call is cut off (the connection closed), the session keeps running: call again with `since: next_offset`, or the same `since` as before."
     )]
     async fn read_session_output(
         &self,
@@ -1124,7 +1126,7 @@ impl FireMcpServer {
     }
 
     #[tool(
-        description = "Start a configured `fire` command detached, in a managed session. ALWAYS use this for long-running processes (dev servers, watchers, workers, tunnels, log tails) and for finite ones that may outlast `run_command` (deploys), instead of backgrounding them in your own shell: the process survives your shell, and you, other agents and the user can list it, read its output, send input/signals, or stop it. Pass `command` tokens (without `fire`) or `path` (+ `args`) from `search_commands`. One command in one cwd is one session: if it is already running, this returns its id (`already_running: true`) and replaces its note instead of starting a duplicate; if it ended, it starts again under the same id. It waits before returning: until the command's configured `ready` pattern (or your `wait_for` regex) appears, or with `wait_exit: true` until it exits (then `exit_code` is set), bounded by `timeout` seconds (default 50, max 600); the command's `fail` pattern (or your `fail_for`) ends it early as `failed`. The result has `session_id`, `status`, `waited`, the last `lines` lines of output (default 100) and `next_offset` for `read_session_output`. `env` sets extra environment variables for the program (e.g. `{\"VERSION\": \"1.4.0\"}`). If the call is cut off, the session keeps running: continue with `read_session_output`. Fails for commands the user reserved for humans (`agents: false`)."
+        description = "Start a configured `fire` command detached, in a managed session. ALWAYS use this for long-running processes (dev servers, watchers, workers, tunnels, log tails) and for finite ones that may outlast `run_command` (deploys), instead of backgrounding them in your own shell: the process survives your shell, and you, other agents and the user can list it, read its output, send input/signals, or stop it. Pass `command` tokens (without `fire`) or `path` (+ `args`) from `search_commands`. One command in one cwd is one session: if it is already running, this returns its id (`already_running: true`) and replaces its note instead of starting a duplicate; if it ended, it starts again under the same id. It waits before returning: until the command's configured `ready` pattern (or your `wait_for` regex) appears, or with `wait_exit: true` until it exits (then `exit_code` is set), bounded by `timeout` seconds (default 50, max 110); the command's `fail` pattern (or your `fail_for`) ends it early as `failed`. The result has `session_id`, `status`, `waited`, the last `lines` lines of output (default 100) and `next_offset` for `read_session_output`. `env` sets extra environment variables for the program (e.g. `{\"VERSION\": \"1.4.0\"}`). If the call is cut off, the session keeps running: continue with `read_session_output`. Fails for commands the user reserved for humans (`agents: false`)."
     )]
     async fn start_session(
         &self,
@@ -1710,6 +1712,12 @@ mod tests {
         assert!(!INSTRUCTIONS.contains("ad hoc"));
         assert!(!INSTRUCTIONS.contains("in your shell as"));
         assert!(!INSTRUCTIONS.contains("fire cli"));
+    }
+
+    #[test]
+    fn waits_stay_below_the_client_call_limit() {
+        assert_eq!(wait_timeout(Some(600.0), 50.0), Duration::from_secs(110));
+        assert_eq!(wait_timeout(None, 50.0), Duration::from_secs(50));
     }
 
     #[test]
