@@ -82,9 +82,27 @@ pub(crate) struct SessionInfo {
     /// `running`, `exited`, `stopped` (ended after a user or agent stopped it) or `lost`
     /// (supervisor died without recording an exit).
     pub(crate) status: &'static str,
+    /// Seconds since the running program last wrote output (or since it started, if it hasn't).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) idle_seconds: Option<u64>,
 }
 
 impl Session {
+    /// Seconds since the running program last wrote output; `None` once it ended.
+    pub(crate) fn idle_seconds(&self) -> Option<u64> {
+        if !self.is_running() {
+            return None;
+        }
+        let modified = fs::metadata(wait::log_path(self))
+            .and_then(|metadata| metadata.modified())
+            .ok()?;
+        Some(
+            SystemTime::now()
+                .duration_since(modified)
+                .map_or(0, |idle| idle.as_secs()),
+        )
+    }
+
     pub(crate) fn status(&self) -> &'static str {
         if self.ended_at.is_some() {
             if self.stopped {
@@ -140,9 +158,11 @@ impl Session {
 
     pub(crate) fn info(self) -> SessionInfo {
         let status = self.status();
+        let idle_seconds = self.idle_seconds();
         SessionInfo {
             session: self,
             status,
+            idle_seconds,
         }
     }
 }

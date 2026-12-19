@@ -82,7 +82,7 @@ pub(crate) fn parse_pattern(pattern: &str) -> Result<Regex, String> {
 }
 
 /// The log new output is appended to (stdout only, for sessions in the old pipe layout).
-fn log_path(session: &Session) -> PathBuf {
+pub(crate) fn log_path(session: &Session) -> PathBuf {
     let dir = session_dir(&session.id);
     if session.protocol() == 0 {
         dir.join("stdout.log")

@@ -13,6 +13,8 @@ reconstructed from the git history.
 
 ### Added
 
+- `idle_seconds` in MCP `read_session_output`, `start_session`, `send_input` and `list_sessions`
+  results, and in `fire cli ps --json`: seconds since a running session last wrote output.
 - Each dependency that succeeds prints `[fire] <command> exited 0 in <seconds>s`, and a failed one
   says how long it ran.
 

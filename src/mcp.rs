@@ -627,6 +627,10 @@ struct ReadResult {
     truncated: bool,
     /// Pass as `since` to `read_session_output` to get only what comes after.
     next_offset: u64,
+    /// While running: seconds since it last wrote output. A long silence after a step's
+    /// `[fire] <step> exited 0` line means the next step is working quietly (or waiting).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    idle_seconds: Option<u64>,
 }
 
 impl ReadResult {
@@ -642,6 +646,7 @@ impl ReadResult {
             output,
             truncated: waited.truncated || cut,
             next_offset: waited.next_offset,
+            idle_seconds: waited.session.idle_seconds(),
         }
     }
 }
@@ -1089,7 +1094,7 @@ impl FireMcpServer {
     }
 
     #[tool(
-        description = "List detached `fire` sessions for the current project by default, including other directories that resolve to it and sessions started by the user or another agent: id, command, note (why it was started), cwd, status (`running`, `exited`, `stopped` = stopped on purpose, `lost`), pid and exit code. Pass `cwd` to select another project directory, or `all: true` to list every project (`cwd` is then ignored). Check this before starting or restarting servers to avoid duplicates. If a previous session for the same command exited, read its `read_session_output` first: it usually shows why it failed (e.g. port in use)."
+        description = "List detached `fire` sessions for the current project by default, including other directories that resolve to it and sessions started by the user or another agent: id, command, note (why it was started), cwd, status (`running`, `exited`, `stopped` = stopped on purpose, `lost`), pid, exit code and `idle_seconds` (seconds since a running session last wrote output). Pass `cwd` to select another project directory, or `all: true` to list every project (`cwd` is then ignored). Check this before starting or restarting servers to avoid duplicates. If a previous session for the same command exited, read its `read_session_output` first: it usually shows why it failed (e.g. port in use)."
     )]
     fn list_sessions(
         &self,

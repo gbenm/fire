@@ -834,6 +834,19 @@ commands:
     assert_eq!(read["output"], "");
     assert_eq!(read["next_offset"], offset);
 
+    // A quiet running session says how long it has been silent; an ended one doesn't.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let quiet = text_json(&mcp.call("read_session_output", json!({ "id": id })));
+    assert!(quiet["idle_seconds"].as_u64().unwrap() >= 1, "{quiet}");
+    let listed = text_json(&mcp.call("list_sessions", json!({})));
+    let listed = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|session| session["id"] == id.as_str())
+        .expect("listed session");
+    assert!(listed["idle_seconds"].as_u64().unwrap() >= 1, "{listed}");
+
     // Restart in one call: same id, waits for `ready` again, a fresh run.
     let restarted = mcp.call("restart_session", json!({ "id": id, "note": "restarted" }));
     let restarted = &restarted["structuredContent"];
@@ -858,6 +871,7 @@ commands:
     let deploy = &deploy["structuredContent"];
     assert_eq!(deploy["waited"], "exited", "{deploy}");
     assert_eq!(deploy["exit_code"], 3);
+    assert!(deploy.get("idle_seconds").is_none(), "{deploy}");
     assert!(deploy["output"].as_str().unwrap().contains("step2"));
 
     // run_command takes the same `command` form, and a timeout.
