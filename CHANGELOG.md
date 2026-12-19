@@ -6,6 +6,16 @@ reconstructed from the git history.
 
 ## [Unreleased]
 
+### Fixed
+
+- A `needs` dependency that read stdin inside a session stopped forever (SIGTTIN, since it runs in
+  its own process group). Dependencies now get a closed stdin and see end of file.
+
+### Added
+
+- Each dependency that succeeds prints `[fire] <command> exited 0 in <seconds>s`, and a failed one
+  says how long it ran.
+
 ## [3.6.1] - 2026-12-14
 
 ### Changed

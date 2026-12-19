@@ -85,7 +85,9 @@ command chain, and the first failed dependency stops the command. Without `paral
 dependency's complete graph finishes before the next one starts. Commands marked
 `long_running: true` cannot appear in `needs`; use a `before` check or manage the service as a
 session instead. The complete chain runs inside the requested command's session, when it has one.
-`--dry-run` shows every step without executing it.
+`--dry-run` shows every step without executing it. Each dependency that succeeds prints
+`[fire] <command> exited 0 in <seconds>s` on stderr. Dependencies get a closed stdin (they can't
+prompt), so a program that reads input sees end of file instead of waiting.
 
 Set `parallel: true` to run that command's direct dependencies concurrently:
 

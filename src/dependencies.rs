@@ -360,21 +360,24 @@ pub(crate) fn execute(plan: &DependencyPlan) -> Result<(), i32> {
         }
         let made_progress = made_ready || !finished.is_empty();
         for (key, code) in finished {
+            let mut elapsed = 0.0;
             if let Some(finished_child) = running.remove(&key) {
+                elapsed = finished_child.started.elapsed().as_secs_f64();
                 for reader in finished_child.readers {
                     let _ = reader.join();
                 }
             }
             drain_output(&output_rx);
+            let label = &plan.nodes[&key].label;
             if code != 0 {
                 eprintln!(
-                    "[fire] Dependency `{}` failed with exit code {code}.",
-                    plan.nodes[&key].label
+                    "[fire] Dependency `{label}` failed with exit code {code} after {elapsed:.1}s."
                 );
                 cancel_all(&mut running);
                 drain_output(&output_rx);
                 return Err(code);
             }
+            eprintln!("[fire] {label} exited 0 in {elapsed:.1}s");
             completed.insert(key);
         }
 
@@ -398,6 +401,7 @@ pub(crate) fn execute(plan: &DependencyPlan) -> Result<(), i32> {
 
 struct Running {
     child: Child,
+    started: Instant,
     readers: Vec<thread::JoinHandle<()>>,
 }
 
@@ -420,7 +424,9 @@ fn spawn_dependency(
     command
         .args(&node.invocation)
         .env("FIRE_SKIP_NEEDS", "1")
-        .env("FIRE_SESSIONS", "off");
+        .env("FIRE_SESSIONS", "off")
+        // Its own process group can't read the terminal: reading would stop it with SIGTTIN forever.
+        .stdin(Stdio::null());
     if prefixed {
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
     }
@@ -447,7 +453,11 @@ fn spawn_dependency(
             readers.push(pipe_lines(stderr, node.label.clone(), false, output_tx));
         }
     }
-    Ok(Running { child, readers })
+    Ok(Running {
+        child,
+        started: Instant::now(),
+        readers,
+    })
 }
 
 fn pipe_lines<R: std::io::Read + Send + 'static>(

@@ -284,3 +284,29 @@ commands:
     assert!(!ids[0].is_empty(), "{sessions:?}");
     assert_eq!(ids[0], ids[1], "{sessions:?}");
 }
+
+#[test]
+fn dependencies_get_a_closed_stdin_and_report_how_they_finished() {
+    // A dependency runs in its own process group: reading the session's pty would stop it with
+    // SIGTTIN forever, so it must see EOF instead.
+    let project = Project::new(
+        "needs-stdin",
+        r#"
+commands:
+  prepare:
+    exec: if read line; then echo "got:$line" >> events; else echo eof >> events; fi
+  run:
+    needs: [prepare]
+    exec: echo run >> events
+"#,
+    );
+
+    let (mut child, _, output) = spawn_in_pty(project.fire(&["run"]));
+    assert_eq!(wait_for_exit(&mut child), 0);
+    assert_eq!(
+        fs::read_to_string(project.dir.join("events")).unwrap(),
+        "eof\nrun\n"
+    );
+    let output = output.lock().unwrap().replace('\r', "");
+    assert!(output.contains("[fire] prepare exited 0 in "), "{output}");
+}
