@@ -1094,7 +1094,7 @@ impl FireMcpServer {
     }
 
     #[tool(
-        description = "List detached `fire` sessions for the current project by default, including other directories that resolve to it and sessions started by the user or another agent: id, command, note (why it was started), cwd, status (`running`, `exited`, `stopped` = stopped on purpose, `lost`), pid, exit code and `idle_seconds` (seconds since a running session last wrote output). Pass `cwd` to select another project directory, or `all: true` to list every project (`cwd` is then ignored). Check this before starting or restarting servers to avoid duplicates. If a previous session for the same command exited, read its `read_session_output` first: it usually shows why it failed (e.g. port in use)."
+        description = "List detached `fire` sessions for the current project by default, including other directories that resolve to it and sessions started by the user or another agent: id, command, note (why it was started), cwd, status (`running`, `exited`, `stopped` = stopped on purpose, `lost`), pid, exit code, `idle_seconds` (seconds since a running session last wrote output) and `ports` (TCP addresses its program listens on, when any). Pass `cwd` to select another project directory, or `all: true` to list every project (`cwd` is then ignored). Check this before starting or restarting servers to avoid duplicates. If a previous session for the same command exited, read its `read_session_output` first: it usually shows why it failed (e.g. port in use)."
     )]
     fn list_sessions(
         &self,
@@ -1107,7 +1107,7 @@ impl FireMcpServer {
                 cwd.as_deref(),
             )))
         };
-        let sessions: Vec<_> = crate::session::list_sessions()
+        let sessions = crate::session::list_sessions()
             .into_iter()
             .filter(|session| {
                 project_root.as_ref().is_none_or(|project_root| {
@@ -1115,9 +1115,8 @@ impl FireMcpServer {
                         == *project_root
                 })
             })
-            .map(crate::session::Session::info)
             .collect();
-        to_json(&sessions)
+        to_json(&crate::session::infos(sessions))
     }
 
     #[tool(

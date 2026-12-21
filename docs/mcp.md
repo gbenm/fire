@@ -241,7 +241,8 @@ The session tools wait inside the call, so an agent never polls with sleep loops
 - Every result has `waited`, why it returned: `read` (nothing to wait for), `matched`, `failed`,
   `exited`, `idle`, `timeout` (it keeps running) or `lost`; plus `status`, `exit_code` and
   `next_offset`. While the session runs it also has `idle_seconds`, how long since it last wrote
-  output (`list_sessions` and `fire cli ps --json` show it too). A long silence after a
+  output (`list_sessions` and `fire cli ps --json` show it too, along with `ports`, the TCP addresses a
+  session listens on). A long silence after a
   `[fire] <step> exited 0` line means the next `needs` step is working without printing, or waiting.
 - `next_offset` is a cursor: pass it as `since` to `read_session_output` to get only what was
   written after it. On `timeout`, call again with `since: next_offset` to keep waiting without

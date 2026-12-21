@@ -6,6 +6,21 @@ reconstructed from the git history.
 
 ## [Unreleased]
 
+### Added
+
+- `fire cli ps -i`: a full-screen list of the sessions to move through with the arrow keys, see
+  their output, attach, restart, stop and remove them.
+- `fire cli ps` shows the TCP addresses each session listens on (`127.0.0.1:8000`, `0.0.0.0:7998`),
+  also as `ports` in `--json` and in MCP `list_sessions`.
+- `fire cli prune` removes every ended session.
+
+### Changed
+
+- In a terminal, `fire cli ps` lists running sessions first and marks each one `●` running, `✗`
+  failed or `○` ended, in color (unless `NO_COLOR` is set). Completion shows the same marks.
+- Completion of session commands (`logs`, `wait`, `send`, `restart`) suggests the sessions before the
+  flags. If zsh sorts them alphabetically, run `fire cli completion install zsh` again.
+
 ## [3.7.0] - 2026-12-19
 
 ### Fixed

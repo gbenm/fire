@@ -15,15 +15,18 @@
 //! must keep managing the sessions of older ones: `session.json` records the session format and
 //! protocol version (`protocol`, see [`proto::VERSION`]) and the fire version that started it.
 
+mod admin;
 mod attach;
 mod clean;
 mod follow;
+mod ports;
 mod proto;
 mod pty;
 mod supervisor;
 pub(crate) mod wait;
 
 use std::{
+    collections::HashMap,
     ffi::OsStr,
     fs::{self, File, OpenOptions},
     io::{self, IsTerminal, Read, Seek, SeekFrom, Write},
@@ -85,6 +88,24 @@ pub(crate) struct SessionInfo {
     /// Seconds since the running program last wrote output (or since it started, if it hasn't).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) idle_seconds: Option<u64>,
+    /// TCP addresses its program listens on (`127.0.0.1:8000`). Only filled in by [`infos`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) ports: Vec<String>,
+}
+
+/// [`Session::info`] of each one, with the ports they listen on.
+pub(crate) fn infos(sessions: Vec<Session>) -> Vec<SessionInfo> {
+    let mut ports = ports::by_session(&sessions);
+    sessions
+        .into_iter()
+        .map(|session| {
+            let ports = ports.remove(&session.id).unwrap_or_default();
+            SessionInfo {
+                ports,
+                ..session.info()
+            }
+        })
+        .collect()
 }
 
 impl Session {
@@ -163,6 +184,18 @@ impl Session {
             session: self,
             status,
             idle_seconds,
+            ports: Vec::new(),
+        }
+    }
+
+    /// A symbol and a color (SGR code) that tell its state at a glance.
+    fn mark(&self) -> (&'static str, &'static str) {
+        if self.is_running() {
+            ("●", "32")
+        } else if self.is_failed() {
+            ("✗", "31")
+        } else {
+            ("○", "2")
         }
     }
 }
@@ -210,6 +243,28 @@ pub(crate) fn handle(args: &[String]) {
         Some("fg") => match &rest[1..] {
             [id] => attach_existing(id),
             _ => fail("Usage: fire cli fg <id>"),
+        },
+        // `fire cli ps -i` attaches in a child process: Ctrl+Z ends it, back to the list.
+        Some("__view") => match &rest[1..] {
+            [id] => attach::attach(
+                id,
+                attach::Options {
+                    quiet: false,
+                    remove_on_exit: false,
+                    exit_on_detach: true,
+                },
+            ),
+            _ => process::exit(2),
+        },
+        Some("prune") => match &rest[1..] {
+            [] => {
+                let removed = prune();
+                for id in &removed {
+                    println!("{id}");
+                }
+                eprintln!("[fire] removed {} ended sessions", removed.len());
+            }
+            _ => fail("Usage: fire cli prune"),
         },
         Some("kill") => match &rest[1..] {
             [id] => kill(id),
@@ -638,6 +693,7 @@ pub(crate) fn run_in_session_if_enabled(
                     attach::Options {
                         quiet: true,
                         remove_on_exit: existing.auto,
+                        exit_on_detach: false,
                     },
                 );
             }
@@ -648,6 +704,7 @@ pub(crate) fn run_in_session_if_enabled(
                     attach::Options {
                         quiet: true,
                         remove_on_exit: true,
+                        exit_on_detach: false,
                     },
                 );
             }
@@ -938,12 +995,13 @@ fn order_for_completion(
         .collect()
 }
 
-/// `running · fire api dev · "why" · 12m`
+/// `● running · fire api dev · "why" · 12m`
 fn completion_description(session: &Session, now: u64) -> String {
     let status = match (session.status(), session.exit_code) {
         ("exited", Some(code)) => format!("exited {code}"),
         (status, _) => status.to_string(),
     };
+    let status = format!("{} {status}", session.mark().0);
     let mut parts = vec![status, format!("fire {}", session.command.join(" "))];
     if let Some(note) = session.note.as_deref().filter(|note| !note.is_empty()) {
         parts.push(format!("\"{note}\""));
@@ -951,6 +1009,9 @@ fn completion_description(session: &Session, now: u64) -> String {
     parts.push(format_age(now.saturating_sub(session.started_at)));
     parts.join(" · ")
 }
+
+const INTERACTIVE_DESCRIPTION: &str =
+    "Move through the sessions full screen: see output, attach, restart, stop, remove";
 
 /// Which sessions `fire cli ps` shows. With no flags, only running ones.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -961,7 +1022,9 @@ struct PsFilter {
     stopped: bool,
 }
 
-pub(crate) const PS_FLAGS: [(&str, &str); 6] = [
+pub(crate) const PS_FLAGS: [(&str, &str); 8] = [
+    ("--interactive", INTERACTIVE_DESCRIPTION),
+    ("-i", INTERACTIVE_DESCRIPTION),
     ("--all", "Show every session, running or ended"),
     ("-a", "Show every session, running or ended"),
     ("--exited", "Show sessions that ended, whatever the reason"),
@@ -1009,7 +1072,83 @@ impl PsFilter {
     }
 }
 
+/// How `fire cli ps` marks the state of sessions. Pipes get plain columns, as scripts expect.
+struct Look {
+    terminal: bool,
+    color: bool,
+}
+
+impl Look {
+    fn for_terminal() -> Look {
+        let terminal = io::stdout().is_terminal();
+        Look {
+            terminal,
+            color: terminal && std::env::var_os("NO_COLOR").is_none(),
+        }
+    }
+
+    fn paint(&self, color: &str, text: &str) -> String {
+        if self.color {
+            format!("\x1b[{color}m{text}\x1b[0m")
+        } else {
+            text.to_string()
+        }
+    }
+}
+
+/// Running ones on top, each part still newest first.
+fn running_first(sessions: &mut [Session]) {
+    sessions.sort_by_key(|session| !session.is_running());
+}
+
+/// The header and one row per session, with the width of each column.
+fn table(
+    sessions: &[Session],
+    ports: &HashMap<String, Vec<String>>,
+) -> (Vec<[String; 7]>, [usize; 7]) {
+    let home = dirs::home_dir().map(|path| path.display().to_string());
+    let header = ["ID", "STATUS", "AGE", "PORTS", "DIR", "COMMAND", "NOTE"].map(str::to_string);
+    let rows: Vec<[String; 7]> = std::iter::once(header)
+        .chain(sessions.iter().map(|session| {
+            let status = match (session.status(), session.exit_code) {
+                ("exited", Some(code)) => format!("exited({code})"),
+                (status, _) => status.to_string(),
+            };
+            let cwd = match &home {
+                Some(home) if session.cwd.starts_with(home.as_str()) => {
+                    format!("~{}", &session.cwd[home.len()..])
+                }
+                _ => session.cwd.clone(),
+            };
+            [
+                session.id.clone(),
+                status,
+                format_age(now().saturating_sub(session.started_at)),
+                ports
+                    .get(&session.id)
+                    .map_or("-".to_string(), |ports| ports.join(",")),
+                cwd,
+                format!("fire {}", session.command.join(" ")),
+                session.note.clone().unwrap_or_default(),
+            ]
+        }))
+        .collect();
+    let mut widths = [0usize; 7];
+    for row in &rows {
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = (*width).max(cell.chars().count());
+        }
+    }
+    (rows, widths)
+}
+
 fn print_sessions(args: &[String]) {
+    if args.iter().any(|arg| arg == "-i" || arg == "--interactive") {
+        if args.len() > 1 {
+            fail("-i shows every session and takes no other flags")
+        }
+        return admin::run();
+    }
     let json = args.iter().any(|arg| arg == "--json");
     let args: Vec<String> = args
         .iter()
@@ -1019,17 +1158,16 @@ fn print_sessions(args: &[String]) {
     let args = &args[..];
     let filter = PsFilter::parse(args).unwrap_or_else(|err| {
         fail(&format!(
-            "{err}. Usage: fire cli ps [-a|--all] [--exited] [--failed] [--stopped] [--json]"
+            "{err}. Usage: fire cli ps [-a|--all] [--exited] [--failed] [--stopped] [--json] | -i"
         ))
     });
-    let (sessions, hidden): (Vec<Session>, Vec<Session>) = list_sessions()
+    let (mut sessions, hidden): (Vec<Session>, Vec<Session>) = list_sessions()
         .into_iter()
         .partition(|session| filter.matches(session));
     if json {
-        let infos: Vec<SessionInfo> = sessions.into_iter().map(Session::info).collect();
         println!(
             "{}",
-            serde_json::to_string_pretty(&infos).expect("sessions serialize")
+            serde_json::to_string_pretty(&infos(sessions)).expect("sessions serialize")
         );
         return;
     }
@@ -1064,45 +1202,25 @@ fn print_sessions(args: &[String]) {
         return;
     }
 
-    let home = dirs::home_dir().map(|path| path.display().to_string());
-    let rows: Vec<[String; 6]> = sessions
-        .iter()
-        .map(|session| {
-            let status = match (session.status(), session.exit_code) {
-                ("exited", Some(code)) => format!("exited({code})"),
-                (status, _) => status.to_string(),
-            };
-            let cwd = match &home {
-                Some(home) if session.cwd.starts_with(home.as_str()) => {
-                    format!("~{}", &session.cwd[home.len()..])
-                }
-                _ => session.cwd.clone(),
-            };
-            [
-                session.id.clone(),
-                status,
-                format_age(now().saturating_sub(session.started_at)),
-                cwd,
-                format!("fire {}", session.command.join(" ")),
-                session.note.clone().unwrap_or_default(),
-            ]
-        })
-        .collect();
-
-    let header = ["ID", "STATUS", "AGE", "DIR", "COMMAND", "NOTE"].map(str::to_string);
-    let mut widths = [0usize; 6];
-    for row in std::iter::once(&header).chain(rows.iter()) {
-        for (width, cell) in widths.iter_mut().zip(row) {
-            *width = (*width).max(cell.chars().count());
-        }
-    }
-    for row in std::iter::once(&header).chain(rows.iter()) {
-        let line: Vec<String> = row
+    running_first(&mut sessions);
+    let (rows, widths) = table(&sessions, &ports::by_session(&sessions));
+    let look = Look::for_terminal();
+    for (index, row) in rows.iter().enumerate() {
+        let cells: Vec<String> = row
             .iter()
             .zip(widths)
             .map(|(cell, width)| format!("{cell:<width$}"))
             .collect();
-        println!("{}", line.join("  ").trim_end());
+        let (state, rest) = (cells[..2].join("  "), cells[2..].join("  "));
+        let line = if !look.terminal {
+            format!("{state}  {rest}")
+        } else if index == 0 {
+            format!("  {state}  {rest}")
+        } else {
+            let (mark, color) = sessions[index - 1].mark();
+            format!("{}  {rest}", look.paint(color, &format!("{mark} {state}")))
+        };
+        println!("{}", line.trim_end());
     }
     hint();
 }
@@ -1177,6 +1295,7 @@ fn attach_existing(id: &str) {
         attach::Options {
             quiet: false,
             remove_on_exit: session.auto,
+            exit_on_detach: false,
         },
     );
 }
@@ -1223,6 +1342,18 @@ pub(crate) fn forget_session(id: &str) -> Result<String, String> {
     }
     remove_session(id);
     Ok(format!("[fire] {id} was not running; removed"))
+}
+
+/// Removes every ended session and returns their ids. One whose supervisor died while its
+/// program keeps running is kept: its record is the only way left to find that program.
+fn prune() -> Vec<String> {
+    let mut ids: Vec<String> = list_sessions()
+        .into_iter()
+        .filter(Session::is_restartable)
+        .map(|session| session.id)
+        .collect();
+    ids.retain(|id| forget_session(id).is_ok());
+    ids
 }
 
 fn send_signal(id: &str, name: &str) {
@@ -1642,8 +1773,8 @@ mod tests {
         let all = order_for_completion(sessions.clone(), false, Some("/p"), now);
         let ids: Vec<&str> = all.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(ids, ["here", "web", "api", "old", "recent"]);
-        assert_eq!(all[2].1, "running · fire api dev · \"auth tests\" · 12m");
-        assert_eq!(all[4].1, "exited 1 · fire recent dev · 13h");
+        assert_eq!(all[2].1, "● running · fire api dev · \"auth tests\" · 12m");
+        assert_eq!(all[4].1, "✗ exited 1 · fire recent dev · 13h");
 
         let running = order_for_completion(sessions, true, None, now);
         let ids: Vec<&str> = running.iter().map(|(id, _)| id.as_str()).collect();

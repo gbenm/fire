@@ -377,6 +377,10 @@ fn core_cli_children(prefix: &str) -> Vec<CompletionSuggestion> {
             value: "kill".to_string(),
             description: Some("Stop or signal a session".to_string()),
         },
+        CompletionSuggestion {
+            value: "prune".to_string(),
+            description: Some("Remove every ended session".to_string()),
+        },
     ];
 
     suggestions
@@ -595,7 +599,7 @@ const RESTART_NOTE_DESCRIPTION: &str = "New note for the session (default: keep 
 const FOLLOW_DESCRIPTION: &str =
     "Stream new output until the program exits (Ctrl+C stops following, it keeps running)";
 
-/// Flags, then one session id. `switches` take no value; `valued` take the next word (nothing is
+/// Flags, then one session id; the ids are suggested first. `switches` take no value; `valued` take the next word (nothing is
 /// suggested for it). Once the id is typed, nothing more is suggested. Flags already typed are
 /// not suggested again, nor their aliases (same description).
 fn flags_then_session(
@@ -618,16 +622,15 @@ fn flags_then_session(
             return Vec::new();
         }
     }
-    switches
+    let flags = switches
         .iter()
         .chain(valued)
         .filter(|(_, description)| !used.contains(description))
         .map(|(flag, description)| CompletionSuggestion {
             value: flag.to_string(),
             description: Some(description.to_string()),
-        })
-        .chain(ids)
-        .collect()
+        });
+    ids.into_iter().chain(flags).collect()
 }
 
 fn core_cli_completion_children(prefix: &str) -> Vec<CompletionSuggestion> {
@@ -1653,7 +1656,8 @@ commands:
                 "send",
                 "wait",
                 "restart",
-                "kill"
+                "kill",
+                "prune"
             ]
         );
     }
@@ -1688,7 +1692,10 @@ commands:
             ],
         );
         let names: Vec<String> = values.into_iter().map(|it| it.value).collect();
-        assert_eq!(names, vec!["--all", "--exited", "--stopped", "--json"]);
+        assert_eq!(
+            names,
+            vec!["--interactive", "--all", "--exited", "--stopped", "--json"]
+        );
     }
 
     #[test]
@@ -1715,31 +1722,31 @@ commands:
         assert_eq!(
             values("send", &[]),
             [
+                "api-1",
                 "--raw",
                 "--wait",
                 "--wait-for",
                 "--idle",
-                "--timeout",
-                "api-1"
+                "--timeout"
             ]
         );
         assert_eq!(
             values("send", &["--raw"]),
-            ["--wait", "--wait-for", "--idle", "--timeout", "api-1"]
+            ["api-1", "--wait", "--wait-for", "--idle", "--timeout"]
         );
         assert!(values("send", &["--wait-for"]).is_empty());
         assert_eq!(
             values("wait", &["--for", "up"]),
-            ["--fail", "--timeout", "--idle", "--since", "api-1", "old-2"]
+            ["api-1", "old-2", "--fail", "--timeout", "--idle", "--since"]
         );
         assert!(values("wait", &["api-1"]).is_empty());
         assert!(values("send", &["api-1"]).is_empty());
         assert_eq!(
             values("logs", &[]),
-            ["-f", "--follow", "--since", "api-1", "old-2"]
+            ["api-1", "old-2", "-f", "--follow", "--since"]
         );
-        assert_eq!(values("logs", &["-f"]), ["--since", "api-1", "old-2"]);
-        assert_eq!(values("logs", &["--follow"]), ["--since", "api-1", "old-2"]);
+        assert_eq!(values("logs", &["-f"]), ["api-1", "old-2", "--since"]);
+        assert_eq!(values("logs", &["--follow"]), ["api-1", "old-2", "--since"]);
         assert!(values("logs", &["-f", "api-1"]).is_empty());
         assert_eq!(values("kill", &[]), ["api-1", "old-2"]);
         assert!(values("kill", &["api-1"]).contains(&"TERM".to_string()));

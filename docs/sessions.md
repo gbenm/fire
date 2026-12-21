@@ -147,6 +147,8 @@ fire cli kill api-dev-3f2a HUP                     # send a signal (INT, HUP, US
 fire cli kill api-dev-3f2a                         # stop it: TERM, then KILL after 5s
 fire cli restart api-dev-3f2a                      # stop it if it runs and start it again (same id), waiting for `ready`
 fire cli ps --json                                 # sessions as JSON, for scripts
+fire cli ps -i                                     # move through them full screen (see below)
+fire cli prune                                     # remove every ended session
 ```
 
 - `-m` / `--note` is a **very short context** about why the command was started. It shows up in
@@ -175,6 +177,23 @@ fire cli ps --json                                 # sessions as JSON, for scrip
   react to them; it waits for the command and mirrors its exit code.
 - Inside a session the environment variable `FIRE_SESSION` holds the session id, and `TERM`
   defaults to `xterm-256color` when the starting environment had none.
+
+### Full screen (`ps -i`)
+`fire cli ps -i` (or `--interactive`) shows every session, running ones first, with the output of
+the selected one below. It refreshes on its own:
+
+| Key | Does |
+| --- | --- |
+| `↑` `↓` (or `k` `j`), `PgUp` `PgDn`, `g` `G` | Move through the list, or scroll the output |
+| `Enter` (or `l`) | Output full screen; `q` or `Esc` goes back |
+| `a` | Attach, as `fire cli fg` does; `Ctrl+Z` comes back to the list |
+| `r` | Restart (or start again an ended one) |
+| `s` | Stop: TERM, then KILL after 5s |
+| `d` | Remove an ended session and its output |
+| `p` | Remove every ended session |
+| `q`, `Ctrl+C` | Quit; the sessions keep running |
+
+Whatever stops a program or removes output asks first (`y`).
 
 ### Following the output
 `fire cli logs -f <id> [lines]` (or `--follow`) prints the last lines, like `fire cli logs`, then
@@ -236,8 +255,16 @@ A session started by an agent is the same as one you started: attach to it, type
   `--failed` (ended with a non-zero code on its own, or `lost`: the supervisor itself was killed)
   and `--stopped` (stopped on purpose with `fire cli kill` / MCP `stop_session`, so it isn't
   counted as a failure even though the exit code is non-zero). The flags complete in your shell.
-- Statuses: `running`, `exited(<code>)`, `stopped` or `lost`.
-- Exited sessions are removed automatically after 24 hours, or right away with `fire cli kill <id>`.
+- Statuses: `running`, `exited(<code>)`, `stopped` or `lost`. In a terminal, `fire cli ps` marks each
+  session `●` running, `✗` failed or `○` ended, in color unless `NO_COLOR` is set. Piped output has
+  neither.
+- `PORTS` lists the TCP addresses the program and its children listen on, such as `127.0.0.1:8000`
+  (this machine only), `0.0.0.0:8000` (every IPv4 interface) or `[::]:8000` (every IPv6 one, and
+  usually IPv4 too); `-` when there are none. It comes from `lsof` (macOS) or `ss` (Linux; `lsof`
+  without it). Ports a container publishes belong to the container engine, so they don't show.
+- Exited sessions are removed automatically after 24 hours, or right away with `fire cli kill <id>`;
+  `fire cli prune` removes them all, in every project. It keeps a `lost` session whose program is
+  still running.
 
 Session data lives in your local data directory (`~/Library/Application Support/fire/sessions` on
 macOS, `~/.local/share/fire/sessions` on Linux): `session.json`, `output.log` and, while the

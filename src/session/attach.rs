@@ -31,6 +31,8 @@ pub(crate) struct Options {
     pub(crate) quiet: bool,
     /// Remove the session once the program exits while attached (sessions `fire <cmd>` starts).
     pub(crate) remove_on_exit: bool,
+    /// End this process on Ctrl+Z instead of suspending it: whoever started it takes over.
+    pub(crate) exit_on_detach: bool,
 }
 
 enum Ended {
@@ -73,7 +75,9 @@ pub(crate) fn attach(id: &str, options: Options) -> ! {
     let mut offset = proto::TAIL;
 
     if !options.quiet {
-        if interactive {
+        if options.exit_on_detach {
+            eprintln!("[fire] attached to {id}: Ctrl+Z goes back (it keeps running), Ctrl+C goes to the program");
+        } else if interactive {
             eprintln!("[fire] attached to {id}: Ctrl+Z detaches (it keeps running; `fg` reattaches), Ctrl+C goes to the program");
         } else {
             eprintln!("[fire] attached to {id}");
@@ -119,6 +123,7 @@ pub(crate) fn attach(id: &str, options: Options) -> ! {
             }
             Ended::Lost => finish_without_socket(id, &options, offset),
             Ended::Hangup => process::exit(129),
+            Ended::Suspend if options.exit_on_detach => process::exit(0),
             Ended::Suspend => {
                 eprintln!(
                     "\r\n[fire] detached; {id} keeps running (`fg` reattaches, or: fire cli fg {id})"

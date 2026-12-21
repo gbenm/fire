@@ -34,7 +34,7 @@ shell configuration file that it cannot read as UTF-8.
   them, completion is the same as for `fire <TAB>` (without `cli`); the note after `-m` is free text,
   so nothing is offered there.
 - Session commands complete their arguments, each with a description
-  (`running · fire api dev · "auth tests" · 12m`):
+  (`● running · fire api dev · "auth tests" · 12m`; `●` running, `✗` failed, `○` ended) and before the flags:
   - `fire cli fg <TAB>` and `fire cli send <TAB>`: running sessions (`send` also offers `--raw`,
     `--wait`, `--wait-for`, `--idle` and `--timeout`).
   - `fire cli kill <TAB>`, `fire cli logs <TAB>` and `fire cli wait <TAB>`: every session, running
@@ -44,7 +44,8 @@ shell configuration file that it cannot read as UTF-8.
   - `fire cli kill <id> <TAB>`: signal names (`INT`, `TERM`, `HUP`, `KILL`...), only when the
     session is running.
 - zsh and fish keep fire's order instead of sorting. Bash always sorts the values. Nushell applies
-  the user's configured completion sorting.
+  the user's configured completion sorting. If zsh sorts your sessions alphabetically, its script is
+  from an older fire: run `fire cli completion install zsh` and open a new shell.
 
 ## Updating after config changes
 Re-run `fire cli completion install` if you move the binary, want to refresh shell configuration,
