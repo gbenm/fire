@@ -6,6 +6,8 @@ reconstructed from the git history.
 
 ## [Unreleased]
 
+## [3.8.0] - 2026-12-20
+
 ### Added
 
 - `fire cli ps -i`: a full-screen list of the sessions to move through with the arrow keys, see
@@ -427,7 +429,8 @@ Version bump only.
 - First release: commands from YAML, namespaces and groups, global install, `include`, `init`,
   `runner` / `fallback_runner` / `check`, `before`, placeholders and macros, completion.
 
-[Unreleased]: https://github.com/gbenm/fire/compare/v3.7.0...HEAD
+[Unreleased]: https://github.com/gbenm/fire/compare/v3.8.0...HEAD
+[3.8.0]: https://github.com/gbenm/fire/compare/v3.7.0...v3.8.0
 [3.7.0]: https://github.com/gbenm/fire/compare/v3.6.1...v3.7.0
 [3.6.1]: https://github.com/gbenm/fire/compare/v3.6.0...v3.6.1
 [3.6.0]: https://github.com/gbenm/fire/compare/v3.5.1...v3.6.0
