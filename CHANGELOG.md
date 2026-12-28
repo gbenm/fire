@@ -6,6 +6,8 @@ reconstructed from the git history.
 
 ## [Unreleased]
 
+## [3.9.0] - 2026-12-28
+
 ### Added
 
 - `projects` key: list the independent projects inside a directory (separate repos, each with its
@@ -444,7 +446,8 @@ Version bump only.
 - First release: commands from YAML, namespaces and groups, global install, `include`, `init`,
   `runner` / `fallback_runner` / `check`, `before`, placeholders and macros, completion.
 
-[Unreleased]: https://github.com/gbenm/fire/compare/v3.8.0...HEAD
+[Unreleased]: https://github.com/gbenm/fire/compare/v3.9.0...HEAD
+[3.9.0]: https://github.com/gbenm/fire/compare/v3.8.0...v3.9.0
 [3.8.0]: https://github.com/gbenm/fire/compare/v3.7.0...v3.8.0
 [3.7.0]: https://github.com/gbenm/fire/compare/v3.6.1...v3.7.0
 [3.6.1]: https://github.com/gbenm/fire/compare/v3.6.0...v3.6.1
