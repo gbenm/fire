@@ -5,9 +5,9 @@ Common issues and quick fixes.
 ## Validate fire files in CI or pre-commit
 
 `fire cli check` validates the same merged configuration Fire resolves in the current project.
-It checks schema types and unknown keys, command/group/namespace collisions, includes, explicit
-`env_file` paths, placeholder patterns, unused compute keys, runtime prefixes, dependency graphs,
-and commands without an action. Errors exit 1; missing explicit env files and suspicious
+It checks schema types and unknown keys, command/group/namespace collisions, includes, `projects` (and
+the files of each project), explicit `env_file` paths, placeholder patterns, unused compute keys, runtime prefixes, dependency graphs,
+and commands without an action. Errors exit 1; missing explicit env files, missing `projects` directories and suspicious
 placeholder/compute settings are warnings unless `--strict` is set.
 
 For GitHub Actions:
@@ -36,6 +36,9 @@ should be checked too.
 
 ## Command not found / wrong path
 - Check namespace/group: try `fire <namespace> <command>` or `fire <namespace> <group> <command>`.
+- A command from another folder fails on relative paths (`scripts/deploy.sh: not found`)? If that folder
+  is an independent project loaded with `include`, list it under [`projects`](./overview.md#projects)
+  instead: its commands then run from their own directory.
 - Remember `cli` is reserved and cannot be overridden.
 - Use `:h` suffix to verify resolution: `fire run :h`.
 

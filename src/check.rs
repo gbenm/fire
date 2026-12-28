@@ -155,6 +155,7 @@ fn validate_documents(
 
     let roots: Vec<PathBuf> = documents.keys().cloned().collect();
     let mut included_paths = BTreeSet::new();
+    let mut project_dirs = BTreeSet::new();
     for path in roots {
         let Some(document) = documents.get(&path) else {
             continue;
@@ -168,6 +169,26 @@ fn validate_documents(
             .map(PathBuf::as_path)
             .unwrap_or_else(|| path.parent().unwrap_or(Path::new(".")));
         check_includes(document, value, base, &mut diagnostics, &mut included_paths);
+        check_projects(document, value, base, &mut diagnostics, &mut project_dirs);
+    }
+    // A project's files are checked like a root's, with its includes relative to it.
+    for directory in project_dirs {
+        for path in config::directory_config_files(&directory) {
+            if documents.contains_key(&path) {
+                continue;
+            }
+            let document = read_document(path, &mut diagnostics);
+            if let Some(value) = &document.value {
+                check_includes(
+                    &document,
+                    value,
+                    &directory,
+                    &mut diagnostics,
+                    &mut included_paths,
+                );
+            }
+            documents.insert(document.path.clone(), document);
+        }
     }
     for path in included_paths {
         documents
@@ -299,6 +320,46 @@ fn check_includes(
             continue;
         }
         included_paths.extend(config::directory_config_files(&directory));
+    }
+}
+
+/// `projects` entries: an invalid path is an error, a missing directory only a warning (a
+/// workspace whose repos aren't all cloned here still works).
+fn check_projects(
+    document: &Document,
+    value: &Value,
+    base: &Path,
+    diagnostics: &mut Vec<Diagnostic>,
+    project_dirs: &mut BTreeSet<PathBuf>,
+) {
+    let Some(projects) = value.get("projects").and_then(Value::as_array) else {
+        return;
+    };
+    for project in projects.iter().filter_map(Value::as_str) {
+        let Some(relative) = normalize_include(project) else {
+            diagnostics.push(Diagnostic {
+                file: document.path.clone(),
+                line: line_for_key(&document.text, "projects"),
+                severity: Severity::Error,
+                message: format!("Invalid projects path `{project}`."),
+                hint: "Use a non-empty relative directory without `..`.".to_string(),
+            });
+            continue;
+        };
+        let directory = base.join(relative);
+        if !directory.is_dir() {
+            diagnostics.push(Diagnostic {
+                file: document.path.clone(),
+                line: line_for_key(&document.text, "projects"),
+                severity: Severity::Warning,
+                message: format!(
+                    "Project directory `{project}` does not exist; its commands are skipped."
+                ),
+                hint: "Clone the project there, or remove it from `projects`.".to_string(),
+            });
+            continue;
+        }
+        project_dirs.insert(directory);
     }
 }
 

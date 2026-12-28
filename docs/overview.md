@@ -89,9 +89,42 @@ include:
 ```
 Paths are relative to the current directory. Included files follow the same scope rules described below. For a [registered directory](#global-directories), includes are resolved relative to that directory.
 
+Included files are part of the including project: their commands run from the including directory (relative paths such as `scripts/deploy.sh` are resolved there), and they take its namespace. To bring in projects that have their own directory, use `projects`.
+
+### Projects
+A directory that holds several independent projects (separate repos, each with its own fire files) can list them with `projects`. Register that directory once, and every project's commands work from anywhere, exactly as from the project's own directory:
+
+```yaml
+# ~/code/acme/fire.yaml
+namespace: acme
+projects:
+  - api/
+  - web/
+```
+
+```text
+fire cli global add ~/code/acme
+fire acme api deploy        # from any directory: runs in ~/code/acme/api
+```
+
+- **Same as running it from the project.** Commands run in the project's directory, and its `dir`, `.env`, `runtimes` and runners resolve from there. Only the project's `.env` is loaded, not the parent's.
+- **Namespace.** A project keeps its own namespace. Without one, it takes the parent's: `api/api.fire.yaml` without a namespace becomes `fire acme api ...` (the group comes from the file name, as usual).
+- **Its own `include`** is relative to the project. `projects` inside a project are not followed.
+- **Missing projects are skipped** without a message when running or completing, so the same file works on machines that haven't cloned every repo. `fire cli check` reports them as a warning (an error with `--strict`).
+- **Registered twice is fine.** A project that is also registered on its own, or that is the directory you are in, loads once: no `Duplicate terminal command`.
+- Paths follow the same rules as `include`: relative to the file's directory, without `..`. Globs (`*/`) are not supported, since they would also pick up git worktrees that repeat the same commands.
+
+| | `include` | `projects` |
+| --- | --- | --- |
+| For | Splitting one project's config into folders | Independent projects under one directory |
+| Runs from | The including directory | The project's own directory |
+| `.env` | Including directory's, then the included one's | The project's only |
+| Namespace | Always the including one's | The project's own, else the parent's |
+| Missing directory | Message when running, error in `check` | Skipped silently, warning in `check` |
+
 ### Environment files
 
-Each Fire file loads its adjacent `.env` automatically. For included files, Fire merges the including directory's `.env` with the included directory's `.env`, with the included file taking precedence. Configure `env_file` (string, list, or `null`) and inline `environment` values at file or command scope when a command needs a different environment. See [Writing Commands](./commands-and-args.md#environment) for interpolation and precedence details.
+Each Fire file loads its adjacent `.env` automatically. For included files, Fire merges the including directory's `.env` with the included directory's `.env`, with the included file taking precedence. A file loaded through `projects` gets only its project's `.env`. Configure `env_file` (string, list, or `null`) and inline `environment` values at file or command scope when a command needs a different environment. See [Writing Commands](./commands-and-args.md#environment) for interpolation and precedence details.
 
 ## Global directories
 Register a directory to load its commands from anywhere. Its files are discovered the same way as local ones; files without namespace or group become direct global commands.

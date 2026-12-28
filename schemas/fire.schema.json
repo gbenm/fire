@@ -71,10 +71,18 @@
     },
     "include": {
       "type": "array",
-      "description": "List of additional local directories (relative to current directory) where Fire should load fire config files. Search is direct-level only (non-recursive).",
+      "description": "List of additional local directories (relative to current directory) where Fire should load fire config files. Search is direct-level only (non-recursive). Their commands run from this directory and use its namespace; for independent projects use `projects`.",
       "items": {
         "type": "string"
       }
+    },
+    "projects": {
+      "type": "array",
+      "description": "Independent project directories (relative to this file's directory, without `..`) whose fire files load with this one. Each project's commands run exactly as from its own directory: its directory, `dir`, `.env`, runtimes and runners. A project keeps its namespace, or takes this file's when it has none; its own `include` is relative to it, and its `projects` are not followed. A missing directory is skipped (`fire cli check` warns), so a workspace works even when not every repo is cloned.",
+      "items": {
+        "type": "string"
+      },
+      "examples": [["api/", "web/"]]
     },
     "commands": {
       "type": "object",

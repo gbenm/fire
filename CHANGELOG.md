@@ -6,6 +6,21 @@ reconstructed from the git history.
 
 ## [Unreleased]
 
+### Added
+
+- `projects` key: list the independent projects inside a directory (separate repos, each with its
+  own fire files). Register that directory once with `fire cli global add`, and each project's
+  commands run from anywhere exactly as from the project's own directory: same working directory,
+  `dir`, `.env` (only the project's), runtimes and runners. A project keeps its namespace, or takes
+  the parent's. Missing projects are skipped (`fire cli check` warns). `include` is unchanged: it
+  still runs included commands from the including directory. See
+  [Projects](https://github.com/gbenm/fire/blob/main/docs/overview.md#projects).
+
+### Fixed
+
+- A config file reached through two paths (a symlink, or a project also registered on its own) no
+  longer fails with `Duplicate terminal command`.
+
 ## [3.8.0] - 2026-12-20
 
 ### Added

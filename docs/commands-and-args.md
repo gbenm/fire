@@ -103,7 +103,7 @@ The first failure cancels the remaining running dependencies.
 
 ## Environment
 
-Every Fire file automatically loads a `.env` beside that file; a missing automatic `.env` is ignored. An included file also receives the including directory's `.env`, then its own `.env` (its values win on duplicates). Base-file commands never inherit included files' environments.
+Every Fire file automatically loads a `.env` beside that file; a missing automatic `.env` is ignored. An included file also receives the including directory's `.env`, then its own `.env` (its values win on duplicates). Base-file commands never inherit included files' environments. A file loaded through [`projects`](./overview.md#projects) gets only its project's `.env`, never the parent's.
 
 Use `env_file` to replace automatic loading for a file or command. It accepts a path, a list (loaded in order), or `null` to disable loading. Missing explicit files emit a warning and execution continues. Command-level `env_file` replaces the file-level setting.
 

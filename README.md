@@ -141,7 +141,7 @@ For other file names, or editors without SchemaStore, associate your YAML with h
 - Or map file names in `.vscode/settings.json` (`yaml.schemas`).
 
 Run `fire cli check` to validate every local fire file before execution, including includes,
-collisions, placeholders, runtimes, dependencies, and explicit environment-file paths. Use
+`projects`, collisions, placeholders, runtimes, dependencies, and explicit environment-file paths. Use
 `--strict` in CI to promote warnings to errors, `--format json` for editor/CI integrations, or
 `--global` to include registered directories. See [troubleshooting](./docs/troubleshooting.md#validate-fire-files-in-ci-or-pre-commit).
 

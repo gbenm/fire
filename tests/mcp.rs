@@ -962,3 +962,46 @@ commands:
         "{checked}"
     );
 }
+
+#[test]
+fn project_commands_run_in_their_own_directory_through_mcp() {
+    let project = Project::new("mcp-projects", "commands:\n  local: echo local\n");
+    let ws = project.dir.join("ws");
+    fs::create_dir_all(ws.join("api")).expect("create workspace");
+    fs::write(ws.join("fire.yml"), "namespace: ws\nprojects:\n  - api/\n").unwrap();
+    fs::write(
+        ws.join("api/api.fire.yml"),
+        "commands:\n  where: pwd\n  server:\n    long_running: true\n    exec: pwd; sleep 30\n",
+    )
+    .unwrap();
+    let (code, _, stderr) = project.cli(&["global", "add", ws.to_str().unwrap()]);
+    assert_eq!(code, 0, "{stderr}");
+    let api = ws.join("api").canonicalize().unwrap().display().to_string();
+
+    let mut mcp = McpClient::start(&project);
+    let found = text_json(&mcp.call("search_commands", json!({ "query": "where" })));
+    assert_eq!(found[0]["path"], "fire ws api where", "{found}");
+    assert_eq!(found[0]["source"], "global", "{found}");
+
+    let result = mcp.call("run_command", json!({ "path": "fire ws api where" }));
+    let structured = &result["structuredContent"];
+    assert_eq!(structured["exit_code"], 0, "{result}");
+    assert_eq!(structured["stdout"], format!("{api}\n"), "{result}");
+
+    let started = mcp.call(
+        "start_session",
+        json!({ "command": ["ws", "api", "server"], "note": "projects" }),
+    );
+    let id = started["structuredContent"]["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_string();
+    let read = mcp.call(
+        "read_session_output",
+        json!({ "id": id, "wait_for": "api", "timeout": 10 }),
+    );
+    let read = text_json(&read);
+    let output = read["output"].as_str().expect("session output");
+    assert!(output.lines().any(|line| line == api), "{read}");
+    mcp.call("stop_session", json!({ "id": id }));
+}

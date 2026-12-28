@@ -287,6 +287,9 @@ struct FireFileRaw {
     long_running: Option<bool>,
     #[serde(default)]
     include: Vec<String>,
+    /// Independent project directories: their commands run as from their own directory.
+    #[serde(default)]
+    projects: Vec<String>,
     #[serde(default)]
     runtimes: BTreeMap<String, RuntimeConfig>,
     #[serde(default)]
@@ -652,9 +655,28 @@ pub(crate) fn load_config_from(cwd: &Path) -> LoadedConfig {
             .files
             .extend(load_global_file_configs(&directory, SourceKind::Global));
     }
+    dedupe_files(&mut loaded.files);
     loaded.merged_namespaces = load_merged_namespaces().into_iter().collect();
 
     loaded
+}
+
+/// Keeps the first copy of a config file loaded twice in the same scope: a project can also be
+/// registered itself, or be the local directory too. Copies in different scopes stay (a project
+/// without a namespace is local on its own and takes its parent's through `projects`), since
+/// they can't collide.
+fn dedupe_files(files: &mut Vec<FileConfig>) {
+    let mut seen = BTreeSet::new();
+    files.retain(|file| {
+        let path = fs::canonicalize(&file.config_path).unwrap_or_else(|_| file.config_path.clone());
+        let group = match &file.scope {
+            FileScope::Group { group, .. } | FileScope::NamespaceGroup { group, .. } => {
+                Some(group.clone())
+            }
+            FileScope::Root | FileScope::Namespace { .. } => None,
+        };
+        seen.insert((path, file.scope.namespace().map(str::to_string), group))
+    });
 }
 
 /// Loads the same effective configuration used by command resolution, without emitting the
@@ -681,6 +703,7 @@ pub(crate) fn load_config_for_check(cwd: &Path, include_global: bool) -> LoadedC
         }
         loaded.merged_namespaces = load_merged_namespaces().into_iter().collect();
     }
+    dedupe_files(&mut loaded.files);
     loaded
 }
 
@@ -915,15 +938,32 @@ fn load_directory_file_configs(
     namespace_mode: DefaultNamespaceMode,
     report_errors: bool,
 ) -> Vec<FileConfig> {
+    load_project_file_configs(base_dir, source, namespace_mode, report_errors, true, None)
+}
+
+/// The files of the directory `base_dir` and its `include`s, plus with `follow_projects` its
+/// `projects`. A project gets `inherited`, its parent's namespace, when it has none of its own.
+fn load_project_file_configs(
+    base_dir: &Path,
+    source: SourceKind,
+    namespace_mode: DefaultNamespaceMode,
+    report_errors: bool,
+    follow_projects: bool,
+    inherited: Option<&NamespaceScope>,
+) -> Vec<FileConfig> {
     let root_paths = discover_config_files(base_dir);
     let root_raw = parse_raw_files(&root_paths, report_errors);
-    let explicit_namespace = select_directory_explicit_namespace(&root_raw);
+    let explicit_namespace =
+        select_directory_explicit_namespace(&root_raw).or_else(|| inherited.cloned());
 
     let default_namespace = match namespace_mode {
+        _ if explicit_namespace.is_some() => explicit_namespace
+            .as_ref()
+            .map(|namespace| namespace.prefix.clone()),
         DefaultNamespaceMode::DirectoryFallback => {
             Some(select_local_default_namespace_prefix(&root_raw, base_dir))
         }
-        DefaultNamespaceMode::ExplicitOnly => select_directory_default_namespace_prefix(&root_raw),
+        DefaultNamespaceMode::ExplicitOnly => None,
     };
 
     let include_dirs = resolve_include_directories(base_dir, &root_raw, report_errors);
@@ -944,7 +984,49 @@ fn load_directory_file_configs(
         default_namespace.as_deref(),
         explicit_namespace.as_ref(),
     ));
+    if follow_projects {
+        let namespace = explicit_namespace.clone().or_else(|| {
+            default_namespace.map(|prefix| NamespaceScope {
+                prefix,
+                description: String::new(),
+            })
+        });
+        for project in resolve_project_directories(base_dir, &root_raw, report_errors) {
+            files.extend(load_project_file_configs(
+                &project,
+                source,
+                DefaultNamespaceMode::ExplicitOnly,
+                report_errors,
+                false,
+                namespace.as_ref(),
+            ));
+        }
+    }
     files
+}
+
+/// `projects` directories that exist. A missing one is skipped silently: not every repo of a
+/// workspace is cloned everywhere (`fire cli check` warns about it).
+fn resolve_project_directories(
+    base_dir: &Path,
+    raw_files: &[ParsedFireFile],
+    report_errors: bool,
+) -> Vec<PathBuf> {
+    let mut directories = Vec::new();
+    for project in raw_files.iter().flat_map(|parsed| &parsed.raw.projects) {
+        let trimmed = project.trim();
+        let Some(relative) = normalize_relative_include_path(trimmed) else {
+            if report_errors {
+                eprintln!("[fire] Invalid projects path '{trimmed}'. Skipping.");
+            }
+            continue;
+        };
+        let path = base_dir.join(relative);
+        if path.is_dir() && !directories.contains(&path) {
+            directories.push(path);
+        }
+    }
+    directories
 }
 
 fn parse_raw_files(paths: &[PathBuf], report_errors: bool) -> Vec<ParsedFireFile> {
